@@ -284,7 +284,12 @@ function switchView(name, options = {}) {
   if (push) navigate(name, { params, query, replace });
   else if (replace) navigate(name, { params, query, replace: true });
   renderView();
-  if (params.session_id) openSession(params.session_id, { updateUrl: false });
+  // only the Sessions view opens the message drawer. The Chats view has a
+  // session id in its route as well, and the drawer would cover the
+  // conversation viewer.
+  if (name === "sessions" && params.session_id) {
+    openSession(params.session_id, { updateUrl: false });
+  }
 }
 
 function bindGlobalButtons() {
@@ -292,7 +297,7 @@ function bindGlobalButtons() {
   const closeDrawer = () => {
     $("#drawer").classList.add("hidden");
     // the deep link of the open session is replaced by the list itself
-    if (parseRoute().params.session_id) {
+    if (state.view === "sessions" && parseRoute().params.session_id) {
       navigate("sessions", { query: sessionQueryString(), replace: true });
     }
   };
@@ -1067,7 +1072,13 @@ async function openChat(sessionId) {
   $("#chat-messages").innerHTML = "";
   $("#chat-head").innerHTML = `<div class="chat-empty">loading…</div>`;
   renderChatList();
-  navigate("chats", { params: { session_id: sessionId } });
+  // a deep link already points at this conversation: pushing it again would
+  // leave a duplicate entry in the history and the back button would need
+  // two presses
+  const current = parseRoute();
+  if (current.view !== "chats" || current.params.session_id !== sessionId) {
+    navigate("chats", { params: { session_id: sessionId } });
+  }
   await loadChatChunk(true);
 }
 

@@ -121,6 +121,10 @@ def main() -> int:
             items[0].click()
             page.wait_for_timeout(2500)
             check("/chats/" in page.url, "a conversation routes to /chats/<id>")
+            # the message drawer of the Sessions tab must not cover the
+            # conversation viewer
+            check(not page.is_visible("#drawer"),
+                  "the session drawer stays closed in the chats view")
             messages = page.query_selector_all("#chat-messages .chat-msg")
             check(len(messages) > 0, "the conversation renders its messages (%d)"
                   % len(messages))
@@ -172,6 +176,26 @@ def main() -> int:
                 check("contain" in info.lower(),
                       "the global search finds the word %r (%r)" % (word, info))
             page.screenshot(path=str(out / "ui-chats.png"))
+
+        # a deep link opens the conversation and not the message drawer
+        page.goto(base + "/chats", timeout=30000)
+        page.wait_for_selector("#view-chats:not(.hidden)", timeout=15000)
+        page.wait_for_timeout(2000)
+        if page.query_selector_all(".chat-item"):
+            chat_id = page.query_selector_all(".chat-item")[0].get_attribute("data-chat")
+            page.goto(base + "/chats/" + chat_id, timeout=30000)
+            page.wait_for_selector("#view-chats:not(.hidden)", timeout=15000)
+            page.wait_for_timeout(2500)
+            check(not page.is_visible("#drawer"),
+                  "a chat deep link does not open the session drawer")
+            check(len(page.query_selector_all("#chat-messages .chat-msg")) > 0,
+                  "a chat deep link renders the conversation")
+            # the back button leaves the conversation, it does not walk
+            # through a duplicate entry of the same URL
+            page.go_back()
+            page.wait_for_timeout(1200)
+            check("/chats/" not in page.url,
+                  "the back button leaves the conversation (%s)" % page.url.replace(base, ""))
 
         # --- maintenance ----------------------------------------------------
         # The maintenance buttons live in the static markup. They have to be
