@@ -322,6 +322,361 @@ def session_messages(db: Database, session_id: str, limit: int = 100, offset: in
     return {"items": items, "total": int(total or 0), "limit": limit, "offset": offset}
 
 
+# --------------------------------------------------------------- conversations
+# The `data` column of session_message holds a different JSON shape per
+# message type: a user message has a top level `text`, an assistant message a
+# list of `content` parts (text, reasoning and tool calls), a compaction a
+# `summary`. These helpers flatten all of it into something a viewer can
+# render without sending the raw JSON blob around.
+
+TOOL_TEXT_LIMIT = 6000
+
+
+def _tool_input(state: Any) -> str:
+    """A compact summary of what a tool was called with.
+
+    The search runs against the raw message JSON, so it finds a term in a
+    tool argument as well. Showing the arguments keeps what the search finds
+    and what the viewer shows in sync.
+    """
+    if not isinstance(state, dict):
+        return ""
+    value = state.get("input")
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        text = value
+    elif isinstance(value, dict):
+        chunks = []
+        for key, item in value.items():
+            if isinstance(item, str) and item.strip():
+                chunks.append("%s: %s" % (key, item.strip()))
+            elif isinstance(item, (int, float)) and not isinstance(item, bool):
+                chunks.append("%s: %s" % (key, item))
+        text = "\n".join(chunks)
+    else:
+        text = json.dumps(value, ensure_ascii=False)
+    text = text.strip()
+    if len(text) > TOOL_TEXT_LIMIT:
+        text = text[:TOOL_TEXT_LIMIT] + "…"
+    return text
+
+
+def _tool_output(state: Any) -> str:
+    """The readable output of a tool call."""
+    if not isinstance(state, dict):
+        return ""
+    out = state.get("output")
+    if out is None:
+        out = state.get("result")
+    if out is None:
+        out = state.get("content")
+    if isinstance(out, list):
+        chunks = []
+        for chunk in out:
+            if isinstance(chunk, dict):
+                text = chunk.get("text")
+                if isinstance(text, str):
+                    chunks.append(text)
+            elif isinstance(chunk, str):
+                chunks.append(chunk)
+        out = "\n".join(chunks)
+    elif isinstance(out, dict):
+        out = out.get("text") if isinstance(out.get("text"), str) else json.dumps(
+            out, ensure_ascii=False)
+    if not isinstance(out, str):
+        out = json.dumps(out, ensure_ascii=False) if out is not None else ""
+    out = out.strip()
+    if len(out) > TOOL_TEXT_LIMIT:
+        out = out[:TOOL_TEXT_LIMIT] + "…"
+    return out
+
+
+def _collect_part(chunk: Any, add: Any) -> None:
+    """Turn one content part into the parts list of a message."""
+    if isinstance(chunk, str):
+        add("text", chunk)
+        return
+    if not isinstance(chunk, dict):
+        return
+    kind = chunk.get("type") or "text"
+    if kind == "tool":
+        state = chunk.get("state") if isinstance(chunk.get("state"), dict) else {}
+        add("tool", _tool_output(state), name=chunk.get("name") or "",
+            status=state.get("status") or "", call_id=chunk.get("id") or "",
+            input=_tool_input(state))
+        return
+    add(kind, chunk.get("text"))
+
+
+def parse_message(data: Any) -> dict:
+    """The readable content of one message.
+
+    Returns the combined text, the structured parts and a few metadata
+    fields. The raw JSON is never handed to the browser - it is by far the
+    biggest part of a session and the viewer only needs the text.
+    """
+    try:
+        parsed = json.loads(data) if isinstance(data, str) and data else {}
+    except (TypeError, ValueError):
+        parsed = {"raw": data if isinstance(data, str) else ""}
+    if not isinstance(parsed, dict):
+        parsed = {"text": str(parsed)}
+
+    parts: list[dict] = []
+
+    def add(kind: str, text: Any, **extra: Any) -> None:
+        if not isinstance(text, str):
+            return
+        text = text.strip()
+        if not text:
+            return
+        entry: dict[str, Any] = {"kind": kind, "text": text}
+        entry.update({k: v for k, v in extra.items() if v})
+        parts.append(entry)
+
+    add("text", parsed.get("text"))
+    add("summary", parsed.get("summary"))
+    for key in ("content", "parts"):
+        value = parsed.get(key)
+        if isinstance(value, list):
+            for chunk in value:
+                _collect_part(chunk, add)
+        elif isinstance(value, str):
+            add("text", value)
+
+    # the small system messages carry no text at all
+    note = ""
+    outcome = parsed.get("outcome")
+    if isinstance(outcome, str):
+        note = outcome
+    elif parsed.get("previous") is not None:
+        note = "changed"
+    if note and not parts:
+        add("note", note)
+
+    model = parsed.get("model")
+    if isinstance(model, dict):
+        model_id = model.get("id") or ""
+    elif isinstance(model, str):
+        model_id = model
+    else:
+        model_id = ""
+
+    return {
+        "text": "\n\n".join(p["text"] for p in parts),
+        "parts": parts,
+        "agent": parsed.get("agent") or "",
+        "model": model_id,
+        "provider": model.get("providerID", "") if isinstance(model, dict) else "",
+    }
+
+
+def conversation_messages(db: Database, session_id: str, offset: int = 0, limit: int = 150,
+                          message_type: str | None = None, from_seq: int | None = None) -> dict:
+    """The conversation of a session, oldest message first.
+
+    Only the readable text is returned, not the raw `data` column: that keeps
+    the payload small enough to walk through a session with tens of thousands
+    of messages. The caller asks for the next chunk with `offset` - the
+    viewer does that automatically when it reaches the end, so the
+    conversation reads as one continuous list instead of pages.
+
+    `from_seq` starts the chunk at a given sequence number. The viewer uses
+    it to reveal the surroundings of a search hit without walking through
+    the whole conversation first.
+    """
+    clauses = ["session_id = ?"]
+    params: list[Any] = [session_id]
+    if message_type:
+        clauses.append("type = ?")
+        params.append(message_type)
+    if from_seq is not None:
+        clauses.append("seq >= ?")
+        params.append(int(from_seq))
+    where = " AND ".join(clauses)
+
+    total = db.scalar("SELECT COUNT(*) FROM session_message WHERE " + where, params)
+    offset = max(0, int(offset))
+    limit = max(1, min(int(limit), 1000))
+    rows = db.query(
+        "SELECT id, type, seq, time_created, time_updated, data FROM session_message "
+        "WHERE " + where + " ORDER BY seq ASC LIMIT ? OFFSET ?",
+        params + [limit, offset])
+
+    items = []
+    for row in rows:
+        raw = row.pop("data")
+        parsed = parse_message(raw)
+        row["text"] = parsed["text"]
+        row["parts"] = parsed["parts"]
+        row["agent"] = parsed["agent"]
+        row["model"] = parsed["model"]
+        row["provider"] = parsed["provider"]
+        row["time_created_iso"] = iso(row.get("time_created"))
+        row["data_bytes"] = len(raw or "")
+        items.append(row)
+
+    return {
+        "items": items,
+        "total": int(total or 0),
+        "offset": offset,
+        "limit": limit,
+        "has_more": offset + len(items) < int(total or 0),
+    }
+
+
+def _snippet(text: str, query: str, fallback: str = "", width: int = 140) -> str:
+    """The text around the first occurrence of the query.
+
+    When the term is not part of the readable text - it sits in a tool
+    argument, in a long tool output that was cut off, in a model id or in
+    another field that is not rendered - the raw context is shown instead,
+    so the hit is never invisible.
+    """
+    position = text.lower().find(query.lower())
+    source = text
+    if position < 0 and fallback:
+        # the raw record is JSON: the newlines are escaped in it
+        source = fallback.replace("\\n", "\n").replace("\\t", "\t")
+        position = source.lower().find(query.lower())
+    if position < 0:
+        return text[:width]
+    start = max(0, position - 100)
+    snippet = ("…" if start else "") + source[start:position + len(query) + width]
+    if position + len(query) + width < len(source):
+        snippet += "…"
+    return snippet
+
+
+def conversation_matches(db: Database, session_id: str, query: str, limit: int = 200) -> dict:
+    """Where a term appears inside one conversation.
+
+    Only the messages of the session are scanned, so this is fast even for a
+    very long conversation.
+    """
+    query = (query or "").strip()
+    if not query:
+        return {"items": [], "total": 0, "query": query}
+    like = "%" + query + "%"
+    with db.read() as con:
+        total = con.execute(
+            "SELECT COUNT(*) FROM session_message WHERE session_id=? AND data LIKE ?",
+            (session_id, like)).fetchone()[0]
+        rows = con.execute(
+            "SELECT id, type, seq, time_created, data FROM session_message "
+            "WHERE session_id=? AND data LIKE ? ORDER BY seq ASC LIMIT ?",
+            (session_id, like, max(1, min(int(limit), 1000)))).fetchall()
+    items = []
+    for row in rows:
+        raw = row["data"]
+        parsed = parse_message(raw)
+        items.append({
+            "id": row["id"],
+            "type": row["type"],
+            "seq": row["seq"],
+            "time_created": row["time_created"],
+            "time_created_iso": iso(row["time_created"]),
+            "snippet": _snippet(parsed["text"], query, fallback=raw if isinstance(raw, str) else ""),
+        })
+    return {"items": items, "total": int(total or 0), "query": query}
+
+
+def list_conversations(db: Database, search: str | None = None, limit: int = 100,
+                       offset: int = 0) -> dict:
+    """Every session as a conversation, newest first."""
+    clauses = ["1=1"]
+    params: list[Any] = []
+    if search:
+        like = "%" + search + "%"
+        clauses.append("(v.title LIKE ? OR v.id LIKE ? OR v.directory LIKE ?)")
+        params += [like, like, like]
+    where = " AND ".join(clauses)
+    total = db.scalar("SELECT COUNT(*) FROM session_v2 v WHERE " + where, params)
+    limit = max(1, min(int(limit), 500))
+    offset = max(0, int(offset))
+    rows = db.query(
+        "SELECT v.id, v.title, v.directory, v.agent, v.model, v.parent_id, "
+        "       v.fork_session_id, v.time_created, v.time_updated, v.time_busy, "
+        "       v.time_idle, v.time_viewed, v.time_compacting, v.time_archived, "
+        "       v.time_suspended, v.idle_outcome, "
+        "       (SELECT COUNT(*) FROM session_message m WHERE m.session_id = v.id) AS msg_count, "
+        "       (SELECT MAX(m.time_created) FROM session_message m "
+        "         WHERE m.session_id = v.id) AS last_message, "
+        "       (SELECT m.data FROM session_message m WHERE m.session_id = v.id "
+        "         AND m.type = 'user' ORDER BY m.seq DESC LIMIT 1) AS last_prompt "
+        "FROM session_v2 v WHERE " + where + " ORDER BY v.time_updated DESC LIMIT ? OFFSET ?",
+        params + [limit, offset])
+
+    items = []
+    for row in rows:
+        prompt = row.pop("last_prompt", None)
+        text = parse_message(prompt)["text"] if prompt else ""
+        row["state"] = session_state(row)
+        row["kind"] = session_kind(row)
+        row["preview"] = text[:240]
+        row["time_updated_iso"] = iso(row.get("time_updated"))
+        row["last_message_iso"] = iso(row.get("last_message"))
+        items.append(row)
+    return {"items": items, "total": int(total or 0), "limit": limit, "offset": offset}
+
+
+def search_conversations(db: Database, query: str, scope: str = "user",
+                         limit: int = 50) -> dict:
+    """Find the conversations whose messages contain a term.
+
+    `scope="user"` looks at the prompts only, which is fast. `scope="all"`
+    scans every message and is slow on a big database - the caller warns
+    about it.
+    """
+    query = (query or "").strip()
+    if not query:
+        return {"items": [], "total": 0, "query": query, "scope": scope}
+    like = "%" + query + "%"
+    scope = scope if scope in ("user", "all") else "user"
+
+    type_clause = " AND m.type = 'user'" if scope == "user" else ""
+    with db.read() as con:
+        hits = con.execute(
+            "SELECT m.session_id, COUNT(*) AS hits, MIN(m.seq) AS first_seq "
+            "FROM session_message m WHERE m.data LIKE ?" + type_clause +
+            " GROUP BY m.session_id ORDER BY hits DESC, m.session_id LIMIT ?",
+            (like, max(1, min(int(limit), 200)))).fetchall()
+
+        items = []
+        for row in hits:
+            session = con.execute(
+                "SELECT v.id, v.title, v.directory, v.agent, v.model, v.time_updated, "
+                "       (SELECT COUNT(*) FROM session_message m WHERE m.session_id = v.id) "
+                "         AS msg_count "
+                "FROM session_v2 v WHERE v.id = ?", (row["session_id"],)).fetchone()
+            if session is None:
+                continue
+            # the first matching message is found through its seq, which is an
+            # index lookup - no second scan of the session needed
+            first = con.execute(
+                "SELECT data FROM session_message WHERE session_id=? AND seq=?",
+                (row["session_id"], row["first_seq"])).fetchone()
+            raw = first["data"] if first else ""
+            text = parse_message(raw)["text"]
+            items.append({
+                "id": session["id"],
+                "title": session["title"],
+                "directory": session["directory"],
+                "agent": session["agent"],
+                "model": session["model"],
+                "msg_count": session["msg_count"],
+                "hits": row["hits"],
+                "first_seq": row["first_seq"],
+                "snippet": _snippet(text, query,
+                                     fallback=raw if isinstance(raw, str) else "")[:400],
+                "time_updated": session["time_updated"],
+                "time_updated_iso": iso(session["time_updated"]),
+            })
+
+    return {"items": items, "total": len(items), "query": query, "scope": scope}
+
+
 # -------------------------------------------------------------------- projects
 def list_projects(db: Database, search: str | None = None, limit: int = 200,
                   offset: int = 0) -> dict:

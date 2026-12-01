@@ -23,6 +23,20 @@ const state = {
   projectSelectAllMatching: false,
   projectMatchingTotal: 0,
   lastError: "",
+  chats: {
+    list: [],
+    query: "",
+    scope: "user",
+    selected: "",
+    offset: 0,
+    total: 0,
+    messages: [],
+    loading: false,
+    inQuery: "",
+    matches: [],
+    matchIndex: -1,
+    observer: null,
+  },
 };
 
 /* ------------------------------------------------------------------ utils */
@@ -118,6 +132,7 @@ function queryString(params) {
 const ROUTES = {
   overview: "/",
   sessions: "/sessions",
+  chats: "/chats",
   projects: "/projects",
   directories: "/directories",
   backups: "/backups",
@@ -137,7 +152,9 @@ function parseRoute() {
   const view = parts.length ? VIEW_BY_PATH[`/${parts[0]}`] : "overview";
   if (!view) return { view: "overview", params: {} };
   const params = {};
-  if (view === "sessions" && parts[1]) params.session_id = decodeURIComponent(parts[1]);
+  if ((view === "sessions" || view === "chats") && parts[1]) {
+    params.session_id = decodeURIComponent(parts[1]);
+  }
   return { view, params };
 }
 
@@ -333,6 +350,7 @@ async function renderView() {
   switch (state.view) {
     case "overview": return renderOverview();
     case "sessions": return renderSessions();
+    case "chats": return renderChats();
     case "projects": return renderProjects();
     case "directories": return renderDirectories();
     case "backups": return renderBackups();
@@ -926,6 +944,323 @@ function bindDrawer() {
   state.drawerBound = true;
   $("#msg-search").addEventListener("input", debounce(() => { state.msgOffset = 0; loadMessages(); }));
   $("#msg-type").addEventListener("change", () => { state.msgOffset = 0; loadMessages(); });
+}
+
+/* ------------------------------------------------------------------ chats */
+const CHAT_CHUNK = 120;
+// a hard stop for the very long conversations: the browser should not be
+// asked to render tens of thousands of messages at once
+const CHAT_MAX_LOADED = 10000;
+
+function highlight(text, query) {
+  // mark every occurrence of `query` in `text`
+  text = text === null || text === undefined ? "" : String(text);
+  if (!query) return esc(text);
+  const needle = query.toLowerCase();
+  const haystack = text.toLowerCase();
+  let out = "";
+  let at = 0;
+  for (;;) {
+    const pos = haystack.indexOf(needle, at);
+    if (pos < 0) break;
+    out += esc(text.slice(at, pos));
+    out += `<mark>${esc(text.slice(pos, pos + needle.length))}</mark>`;
+    at = pos + needle.length;
+  }
+  out += esc(text.slice(at));
+  return out;
+}
+
+function chatMessageHtml(message, query) {
+  const head = `<div class="chat-msg-head">
+    <span class="seq">#${message.seq}</span>
+    <span class="type">${esc(message.type)}</span>
+    ${message.agent ? `<span>${esc(message.agent)}</span>` : ""}
+    ${message.model ? `<span>${esc(message.model)}</span>` : ""}
+    <span>${esc(message.time_created_iso || "")}</span>
+  </div>`;
+  const parts = (message.parts || []).map((part) => {
+    if (part.kind === "tool") {
+      const argument = part.input
+        ? `<div class="chat-tool-arg">${highlight(part.input, query)}</div>` : "";
+      return `<details class="chat-part chat-tool"><summary>⚙ ${esc(part.name || "tool")}` +
+        `${part.status ? " · " + esc(part.status) : ""}</summary>` +
+        argument +
+        `<pre>${highlight(part.text, query)}</pre></details>`;
+    }
+    if (part.kind === "reasoning") {
+      return `<details class="chat-part chat-reasoning"><summary>thought</summary>` +
+        `<pre>${highlight(part.text, query)}</pre></details>`;
+    }
+    if (part.kind === "summary") {
+      return `<details class="chat-part chat-summary" open><summary>summary</summary>` +
+        `<pre>${highlight(part.text, query)}</pre></details>`;
+    }
+    if (part.kind === "note") {
+      return `<div class="chat-note">${esc(part.text)}</div>`;
+    }
+    return `<div class="chat-text">${highlight(part.text, query)}</div>`;
+  }).join("");
+  return `<article class="chat-msg chat-${esc(message.type)}" data-seq="${message.seq}"` +
+    ` id="chat-msg-${message.seq}">${head}${parts}</article>`;
+}
+
+function renderChatList() {
+  const chats = state.chats;
+  const list = $("#chat-list");
+  if (!chats.list.length) {
+    list.innerHTML = `<div class="chat-empty">${chats.query
+      ? "no conversation contains that text" : "no conversations"}</div>`;
+    return;
+  }
+  list.innerHTML = chats.list.map((item) => {
+    const active = item.id === chats.selected ? " active" : "";
+    const hits = item.hits ? `<span class="m"> · ${item.hits} hit${item.hits === 1 ? "" : "s"}</span>` : "";
+    const preview = chats.query
+      ? highlight(item.snippet || "", chats.query)
+      : esc(item.preview || "");
+    return `<button class="chat-item${active}" data-chat="${esc(item.id)}">
+      <div class="t">${esc(item.title || "(untitled)")}</div>
+      <div class="m">${esc(item.msg_count || 0)} msgs${hits}</div>
+      <div class="p">${preview}</div>
+    </button>`;
+  }).join("");
+  $$(".chat-item", list).forEach((button) => {
+    button.addEventListener("click", () => openChat(button.dataset.chat));
+  });
+}
+
+async function loadChatList() {
+  const chats = state.chats;
+  const info = $("#chat-search-info");
+  if (chats.query) {
+    info.textContent = chats.scope === "all"
+      ? "searching every message - this can take a while…"
+      : "searching the prompts…";
+    const data = await api(`/api/conversations/search${queryString({
+      q: chats.query, scope: chats.scope, limit: 50,
+    })}`);
+    chats.list = data.items;
+    info.textContent = `${data.total} conversation${data.total === 1 ? "" : "s"} contain ` +
+      `“${chats.query}”`;
+  } else {
+    const data = await api(`/api/conversations${queryString({ limit: 200 })}`);
+    chats.list = data.items;
+    info.textContent = `${data.total} conversations`;
+  }
+  renderChatList();
+}
+
+async function openChat(sessionId) {
+  const chats = state.chats;
+  chats.selected = sessionId;
+  chats.messages = [];
+  chats.offset = 0;
+  chats.total = 0;
+  chats.inQuery = "";
+  chats.matches = [];
+  chats.matchIndex = -1;
+  $("#chat-in-search").value = "";
+  $("#chat-in-info").textContent = "";
+  $("#chat-matches").innerHTML = "";
+  $("#chat-reveal").innerHTML = "";
+  $("#chat-messages").innerHTML = "";
+  $("#chat-head").innerHTML = `<div class="chat-empty">loading…</div>`;
+  renderChatList();
+  navigate("chats", { params: { session_id: sessionId } });
+  await loadChatChunk(true);
+}
+
+function renderChatHead() {
+  const chats = state.chats;
+  const item = chats.list.find((entry) => entry.id === chats.selected);
+  const head = $("#chat-head");
+  if (!item) {
+    head.innerHTML = `<div class="chat-empty">Pick a conversation on the left, ` +
+      `or search the text of the conversations.</div>`;
+    return;
+  }
+  head.innerHTML = `<h2>${esc(item.title || "(untitled)")}</h2>
+    <div class="meta">${esc(item.id)}</div>
+    <div class="meta">${esc(item.directory || "")}</div>
+    <div class="meta">${fmtNum(chats.total)} messages${item.agent ? " · " + esc(item.agent) : ""}` +
+    `${item.model ? " · " + esc(item.model) : ""}</div>`;
+}
+
+function renderChatMessages() {
+  const chats = state.chats;
+  const container = $("#chat-messages");
+  container.innerHTML = chats.messages.map((message) =>
+    chatMessageHtml(message, chats.inQuery)).join("");
+  const more = $("#chat-more");
+  if (chats.total && chats.messages.length >= chats.total) {
+    more.textContent = chats.total === 1 ? "1 message - end of the conversation"
+      : `${fmtNum(chats.total)} messages - end of the conversation`;
+  } else if (chats.messages.length >= CHAT_MAX_LOADED) {
+    more.textContent = `stopped at ${fmtNum(chats.messages.length)} messages - ` +
+      `use the search to find the rest`;
+  } else {
+    more.textContent = "scroll for more";
+  }
+  if (chats.inQuery) markChatHits();
+}
+
+function markChatHits() {
+  const chats = state.chats;
+  const hits = new Set(chats.matches.map((match) => String(match.seq)));
+  $$("#chat-messages .chat-msg").forEach((node) => {
+    node.classList.toggle("hit", hits.has(node.dataset.seq));
+  });
+}
+
+async function loadChatChunk(reset = false) {
+  const chats = state.chats;
+  if (!chats.selected || chats.loading) return;
+  if (!reset && chats.messages.length >= CHAT_MAX_LOADED) return;
+  chats.loading = true;
+  try {
+    const data = await api(`/api/sessions/${encodeURIComponent(chats.selected)}/conversation` +
+      queryString({ offset: chats.offset, limit: CHAT_CHUNK }));
+    chats.total = data.total;
+    chats.messages = reset ? data.items : chats.messages.concat(data.items);
+    chats.offset = chats.messages.length;
+    renderChatHead();
+    renderChatMessages();
+  } catch (err) {
+    $("#chat-head").innerHTML = `<div class="chat-empty">${esc(err.message)}</div>`;
+  } finally {
+    chats.loading = false;
+  }
+}
+
+function watchChatEnd() {
+  const chats = state.chats;
+  if (chats.observer) chats.observer.disconnect();
+  const more = $("#chat-more");
+  chats.observer = new IntersectionObserver((entries) => {
+    if (entries.some((entry) => entry.isIntersecting)) loadChatChunk();
+  }, { rootMargin: "600px" });
+  chats.observer.observe(more);
+}
+
+async function searchInChat() {
+  const chats = state.chats;
+  const query = $("#chat-in-search").value.trim();
+  chats.inQuery = query;
+  renderChatMessages();
+  $("#chat-reveal").innerHTML = "";
+  if (!query || !chats.selected) {
+    chats.matches = [];
+    chats.matchIndex = -1;
+    $("#chat-in-info").textContent = "";
+    $("#chat-matches").innerHTML = "";
+    return;
+  }
+  const data = await api(`/api/sessions/${encodeURIComponent(chats.selected)}/conversation/matches` +
+    queryString({ q: query, limit: 500 }));
+  chats.matches = data.items;
+  chats.matchIndex = data.items.length ? 0 : -1;
+  $("#chat-in-info").textContent = `${data.total} match${data.total === 1 ? "" : "es"}`;
+  markChatHits();
+  renderChatMatches();
+}
+
+function renderChatMatches() {
+  const chats = state.chats;
+  const box = $("#chat-matches");
+  if (!chats.matches.length) {
+    box.innerHTML = "";
+    return;
+  }
+  box.innerHTML = chats.matches.map((match, index) => `
+    <button class="chat-match${index === chats.matchIndex ? " active" : ""}" data-match="${match.seq}">
+      <span class="seq">#${match.seq}</span>
+      <span class="type">${esc(match.type)}</span>
+      <span class="snip">${highlight(match.snippet, chats.inQuery)}</span>
+    </button>`).join("");
+  $$(".chat-match", box).forEach((button) => {
+    button.addEventListener("click", () => {
+      const seq = Number(button.dataset.match);
+      const index = chats.matches.findIndex((match) => match.seq === seq);
+      if (index >= 0) chats.matchIndex = index;
+      revealMatch(seq);
+    });
+  });
+}
+
+/** Show a message: in place when it is already loaded, in a window otherwise. */
+async function revealMatch(seq) {
+  const chats = state.chats;
+  const node = $(`#chat-msg-${seq}`);
+  if (node) {
+    node.scrollIntoView({ block: "center" });
+    node.classList.add("hit");
+    return;
+  }
+  // the message is further down the conversation: load its surroundings
+  // instead of walking through everything before it
+  const from = Math.max(1, seq - 40);
+  const data = await api(`/api/sessions/${encodeURIComponent(chats.selected)}/conversation` +
+    queryString({ from_seq: from, limit: 80 }));
+  $("#chat-reveal").innerHTML = `
+    <div class="chat-reveal-head">message #${seq} - the surroundings were loaded ` +
+    `(${fmtNum(data.items.length)} messages from #${from})</div>` +
+    data.items.map((message) => chatMessageHtml(message, chats.inQuery)).join("");
+  const target = $(`#chat-reveal #chat-msg-${seq}`);
+  if (target) {
+    target.classList.add("hit");
+    target.scrollIntoView({ block: "center" });
+  }
+}
+
+function jumpToMatch(step) {
+  const chats = state.chats;
+  if (!chats.matches.length) return;
+  chats.matchIndex = (chats.matchIndex + step + chats.matches.length) % chats.matches.length;
+  const match = chats.matches[chats.matchIndex];
+  renderChatMatches();
+  revealMatch(match.seq);
+  $("#chat-in-info").textContent = `${chats.matchIndex + 1} / ${chats.matches.length}` +
+    ` · ${chats.matches.length} match${chats.matches.length === 1 ? "" : "es"}`;
+}
+
+function bindChats() {
+  if (state.chatsBound) return;
+  state.chatsBound = true;
+
+  $("#chat-search").addEventListener("input", debounce(() => {
+    state.chats.query = $("#chat-search").value.trim();
+    loadChatList();
+  }, 350));
+
+  $$("input[name=chat-scope]").forEach((radio) => {
+    radio.addEventListener("change", () => {
+      state.chats.scope = radio.value;
+      if (state.chats.query) loadChatList();
+    });
+  });
+
+  $("#chat-in-search").addEventListener("input", debounce(() => searchInChat(), 350));
+  $("#chat-in-prev").addEventListener("click", () => jumpToMatch(-1));
+  $("#chat-in-next").addEventListener("click", () => jumpToMatch(1));
+}
+
+async function renderChats() {
+  bindChats();
+  const chats = state.chats;
+  const route = parseRoute();
+  const wanted = route.params.session_id || "";
+  $("#chat-search").value = chats.query;
+  await loadChatList();
+  if (wanted && wanted !== chats.selected) {
+    await openChat(wanted);
+  } else if (chats.selected) {
+    renderChatHead();
+    if (!chats.messages.length) await loadChatChunk(true);
+  } else {
+    renderChatHead();
+  }
+  watchChatEnd();
 }
 
 /* -------------------------------------------------------------- projects */

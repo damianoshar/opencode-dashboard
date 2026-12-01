@@ -25,6 +25,7 @@
 <nav class="tabs" id="tabs">
   <button class="tab active" data-view="overview">Overview</button>
   <button class="tab" data-view="sessions">Sessions</button>
+  <button class="tab" data-view="chats">Chats</button>
   <button class="tab" data-view="projects">Projects</button>
   <button class="tab" data-view="directories">Directories</button>
   <button class="tab" data-view="backups">Backups</button>
@@ -116,6 +117,37 @@
     <div id="sessions-table" class="table-wrap"></div>
     <div id="sessions-result" class="result"></div>
     <div class="pager" id="sessions-pager"></div>
+  </section>
+
+  <!-- CHATS -->
+  <section class="view hidden" id="view-chats">
+    <div class="chats-layout">
+      <aside class="card chats-side">
+        <h2>Conversations</h2>
+        <input id="chat-search" class="input" type="search"
+               placeholder="Search the text of the conversations…">
+        <div class="row chat-scope">
+          <label class="check"><input type="radio" name="chat-scope" value="user" checked> prompts</label>
+          <label class="check"><input type="radio" name="chat-scope" value="all"> all messages</label>
+        </div>
+        <div id="chat-search-info" class="muted small"></div>
+        <div id="chat-list" class="chat-list"></div>
+      </aside>
+      <section class="card chats-main">
+        <div id="chat-head" class="chat-head"></div>
+        <div class="row">
+          <input id="chat-in-search" class="input grow" type="search"
+                 placeholder="Find in this conversation…">
+          <span id="chat-in-info" class="muted small"></span>
+          <button id="chat-in-prev" class="btn btn-ghost" title="Previous match">↑</button>
+          <button id="chat-in-next" class="btn btn-ghost" title="Next match">↓</button>
+        </div>
+        <div id="chat-matches" class="chat-matches"></div>
+        <div id="chat-reveal" class="chat-reveal"></div>
+        <div id="chat-messages" class="chat-messages"></div>
+        <div id="chat-more" class="chat-more muted small"></div>
+      </section>
+    </div>
   </section>
 
   <!-- PROJECTS -->

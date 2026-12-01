@@ -132,6 +132,39 @@ def session_messages(
                                     message_type=type, search=search, order=order)
 
 
+@router.get("/conversations")
+def conversations(search: str | None = None, limit: int = 100, offset: int = 0) -> dict:
+    """Every session as a conversation, newest first."""
+    return queries.list_conversations(_db(), search=search, limit=limit, offset=offset)
+
+
+@router.get("/conversations/search")
+def conversation_search(q: str, scope: str = "user", limit: int = 50) -> dict:
+    """Find the conversations whose message text contains a term.
+
+    `scope=user` only looks at the prompts (fast), `scope=all` scans every
+    message and takes a while on a big database.
+    """
+    return queries.search_conversations(_db(), q, scope=scope, limit=limit)
+
+
+@router.get("/sessions/{session_id}/conversation")
+def conversation(session_id: str, offset: int = 0, limit: int = 150,
+                 type: str | None = None, from_seq: int | None = None) -> dict:
+    """The conversation of a session, oldest message first.
+
+    Only the readable text is returned, not the raw message JSON.
+    """
+    return queries.conversation_messages(_db(), session_id, offset=offset, limit=limit,
+                                         message_type=type, from_seq=from_seq)
+
+
+@router.get("/sessions/{session_id}/conversation/matches")
+def conversation_match_list(session_id: str, q: str, limit: int = 200) -> dict:
+    """Where a term appears inside one conversation."""
+    return queries.conversation_matches(_db(), session_id, q, limit=limit)
+
+
 @router.get("/stats")
 def stats(
     project_id: str | None = None,
