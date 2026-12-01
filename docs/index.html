@@ -50,7 +50,7 @@
   </section>
 
   <section class="section" id="features">
-    <h2>Eight views, one database</h2>
+    <h2>Nine views, one database</h2>
     <p class="section-lead">Every tab has its own URL, so a page can be bookmarked, reloaded and shared.</p>
     <div class="grid">
       <article class="card">
@@ -60,6 +60,10 @@
       <article class="card">
         <h3>Sessions</h3>
         <p>Every <code>session_v2</code> row with filters for project, directory, agent, model, state, root/child/fork, date range and free text. Table, grid and compact views, a message drawer, and CSV / JSON export.</p>
+      </article>
+      <article class="card">
+        <h3>Chats</h3>
+        <p>Every session as a conversation, read from the <em>first</em> message with a continuous scroll - no pagination - and a search through the text of the conversations.</p>
       </article>
       <article class="card">
         <h3>Projects</h3>
@@ -165,6 +169,10 @@ python -m dashboard.app</code></pre>
           <tr><td><code>GET /api/stats</code></td><td>aggregates for the overview</td></tr>
           <tr><td><code>GET /api/sessions</code></td><td>filtered, sorted, paginated sessions</td></tr>
           <tr><td><code>GET /api/sessions/{id}</code></td><td>one session with its messages</td></tr>
+          <tr><td><code>GET /api/conversations</code></td><td>every session as a conversation</td></tr>
+          <tr><td><code>GET /api/conversations/search</code></td><td>the conversations whose message text contains a term</td></tr>
+          <tr><td><code>GET /api/sessions/{id}/conversation</code></td><td>the messages of a conversation, oldest first</td></tr>
+          <tr><td><code>GET /api/sessions/{id}/conversation/matches</code></td><td>where a term appears inside one conversation</td></tr>
           <tr><td><code>GET /api/projects</code></td><td>the project registry</td></tr>
           <tr><td><code>GET /api/directories</code></td><td>every known directory</td></tr>
           <tr><td><code>GET /api/backups</code></td><td>every backup that can be found</td></tr>
@@ -185,7 +193,7 @@ python -m dashboard.app</code></pre>
       </article>
       <article class="card">
         <h3><code>ui_check.py</code></h3>
-        <p>A Playwright check of the routing, the selection UI and the delete flow. It refuses the destructive prompt by design.</p>
+        <p>A Playwright check of the routing, the conversation viewer, the selection UI and the delete flow. It refuses the destructive prompt by design.</p>
       </article>
       <article class="card">
         <h3><code>restore_sessions.py</code></h3>

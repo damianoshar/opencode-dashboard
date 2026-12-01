@@ -237,6 +237,7 @@ opencode-dashboard/
   tests/
     conftest.py      shared fixtures (live client, scratch database)
     test_api.py      read-only API smoke tests            (marker: live)
+    test_conversation.py the message parsing helpers       (marker: scratch)
     test_selection.py bulk selection / delete / cascade   (marker: scratch)
   pytest.ini         test paths, markers, import path
   run.ps1            start the server
@@ -268,7 +269,7 @@ and publishes `site/` through GitHub Pages.
 ## Tests
 
 ```powershell
-.\run-tests.ps1            # everything (42 tests)
+.\run-tests.ps1            # everything (60 tests)
 .\run-tests.ps1 -Live      # only the tests that read the live database
 .\run-tests.ps1 -Scratch   # only the tests that use a temp database
 .\run-tests.ps1 -Verbose   # full pytest output
