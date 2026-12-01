@@ -49,6 +49,7 @@ Environment overrides:
 |---|---|
 | **Overview** | tiles (sessions, messages, projects, events, DB size, free pages, tokens, cost), WAL/page stats, health (orphan messages, orphan events, **seq-lag sessions**), sessions-per-day chart, message-type / model / agent / directory breakdowns, row counts for every table |
 | **Sessions** | the `session_v2` table with filters (project, directory, agent, model, state, root/child/fork, date range, free text), sortable columns, table / grid / compact views, paginated, live aggregates, CSV + JSON export of the filtered set, click-through to a message drawer, **checkbox column with bulk actions** |
+| **Chats** | a conversation viewer: every session as a chat, read from the **first** message with continuous scrolling (no pagination), plus a search through the **text** of the conversations |
 | **Projects** | the `project` registry: worktree, VCS, session and message counts, cost, whether the directory still exists on disk, click a directory to filter the session list, **checkbox column with bulk actions** |
 | **Directories** | every directory the app knows about, merged from `session_v2`, legacy `session`, `project`, `project_directory` and `worktree`, with orphan detection and on-disk checks |
 | **Backups** | every backup file found (OpenCode data dir, dashboard backups, recovery workspaces) with size and mtime, one-click `quick_check` + `foreign_key_check` on any backup, and a backup creator |
@@ -66,6 +67,8 @@ and the browser Back / Forward buttons work as expected:
 | `/` | Overview |
 | `/sessions` | Sessions |
 | `/sessions/<session-id>` | Sessions with the message drawer open |
+| `/chats` | Chats |
+| `/chats/<session-id>` | Chats with that conversation open |
 | `/projects` | Projects |
 | `/directories` | Directories |
 | `/backups` | Backups |
@@ -83,6 +86,46 @@ and the browser Back / Forward buttons work as expected:
 * an unknown route falls back to the Overview;
 * the server serves the app shell for every client-side path, but unknown
   `/api/…` paths still answer `404` instead of returning HTML.
+
+## Chats - the conversation viewer
+
+The **Chats** tab reads the conversations themselves, not the table rows:
+
+* the left pane lists every session as a conversation (title, message count,
+  the last prompt as a preview);
+* the right pane shows the conversation of the selected session **starting at
+  the first message** - there is **no pagination**: the viewer appends the
+  next chunk of 120 messages when the end of the list scrolls into view, so
+  the chat reads as one continuous scroll;
+* the search box above the list searches the **text of the conversations**:
+  * `prompts` scans the user messages only - fast enough for an interactive
+    search on a large database;
+  * `all messages` scans every stored message (prompts, answers, tool calls
+    and their arguments). It is a full scan of the message table and takes
+    noticeably longer - the UI says so while it runs;
+* the search box inside the conversation finds a term in **that** conversation
+  only. Every hit is listed with its snippet; clicking a hit jumps to the
+  message. A hit that lies further down the conversation is loaded on demand
+  (the 80 messages around it), so a 36,000-message chat stays usable;
+* the matches are marked in the rendered text. Tool calls show both their
+  arguments and their output, because the search runs against the stored
+  message and would otherwise find text that is never displayed.
+
+Only the readable text is sent to the browser - the raw `data` column of
+`session_message` stays on the server. That keeps the payload small: the
+largest conversation in the sample database is 36,103 messages / 295 MB raw,
+but only about 149 MB of text, and the viewer loads it 120 messages at a
+time. A conversation that is longer than 10,000 loaded messages stops
+loading and asks for the search to find the rest.
+
+### Chat endpoints
+
+| Endpoint | What it does |
+|---|---|
+| `GET /api/conversations` | every session as a conversation (newest first), with a preview of the last prompt |
+| `GET /api/conversations/search?q=…&scope=user\|all` | the conversations whose message text contains the term |
+| `GET /api/sessions/<id>/conversation?offset=…&limit=…` | the messages of a conversation, oldest first; `from_seq` starts at a given sequence number |
+| `GET /api/sessions/<id>/conversation/matches?q=…` | where a term appears inside one conversation |
 
 ## Bulk selection and delete
 

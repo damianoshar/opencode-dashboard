@@ -4,14 +4,16 @@
     python scripts/ui_check.py --url http://... --out C:/temp/shots
 
 The script drives the dashboard in a browser: it checks the routes, the
-selection UI and the delete flow. The only destructive action is the deletion
-of **one empty project** (a project without sessions) - that is what the
-feature is for, and it removes a stale registry row.
+conversation viewer, the selection UI and the delete flow. The only
+destructive action is the deletion of **one empty project** (a project without
+sessions) - that is what the feature is for, and it removes a stale registry
+row.
 """
 
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from pathlib import Path
 
@@ -103,6 +105,73 @@ def main() -> int:
         page.goto(base + "/nonsense", timeout=30000)
         page.wait_for_timeout(700)
         check(page.is_visible("#view-overview"), "an unknown route falls back to overview")
+
+        # --- chats -----------------------------------------------------------
+        # The conversation viewer: the list, the messages from the first one
+        # (no pagination) and the search through the text of the conversation.
+        page.goto(base + "/chats", timeout=30000)
+        page.wait_for_selector("#view-chats:not(.hidden)", timeout=15000)
+        page.wait_for_timeout(2000)
+        items = page.query_selector_all(".chat-item")
+        check(len(items) > 0, "the chats view lists the conversations (%d)" % len(items))
+        check(page.query_selector("#view-chats .pager") is None,
+              "the chats view has no pager")
+
+        if items:
+            items[0].click()
+            page.wait_for_timeout(2500)
+            check("/chats/" in page.url, "a conversation routes to /chats/<id>")
+            messages = page.query_selector_all("#chat-messages .chat-msg")
+            check(len(messages) > 0, "the conversation renders its messages (%d)"
+                  % len(messages))
+            if messages:
+                first_seq = int(messages[0].get_attribute("data-seq"))
+                check(first_seq > 0,
+                      "the conversation starts at the first message (seq %d)" % first_seq)
+            more = page.inner_text("#chat-more")
+            check("scroll" in more.lower() or "end of" in more.lower(),
+                  "the viewer asks for more instead of paging (%r)" % more)
+
+            # a word that really occurs in this conversation: the search runs
+            # against the stored message, so the hit is guaranteed. The word
+            # has to come from the text of a message - not from its header,
+            # where the type label (model-switched, agent-switched, ...) would
+            # give a word that is nowhere in the message itself.
+            def word_of(nodes):
+                for node in nodes:
+                    texts = [part.inner_text()
+                             for part in node.query_selector_all(".chat-text")]
+                    found = re.findall(r"[A-Za-z]{6,}", " ".join(texts))
+                    if found:
+                        return found[0]
+                return ""
+
+            word = word_of(page.query_selector_all("#chat-messages .chat-msg.user"))
+            from_prompt = bool(word)
+            if not word:
+                word = word_of(page.query_selector_all("#chat-messages .chat-msg"))
+            if word:
+                page.fill("#chat-in-search", word)
+                page.wait_for_timeout(2500)
+                info = page.inner_text("#chat-in-info")
+                check("match" in info.lower(),
+                      "the in-conversation search finds the word %r (%r)" % (word, info))
+                check(len(page.query_selector_all(".chat-match")) > 0,
+                      "the matches are listed")
+                check(len(page.query_selector_all("#chat-messages .chat-msg.hit")) > 0,
+                      "the matching message is marked")
+
+                if not from_prompt:
+                    # the word is not in a prompt: the prompt-only search would
+                    # not find it, so the full scan is used
+                    page.check('input[name=chat-scope][value=all]')
+                    page.wait_for_timeout(500)
+                page.fill("#chat-search", word)
+                page.wait_for_timeout(8000)
+                info = page.inner_text("#chat-search-info")
+                check("contain" in info.lower(),
+                      "the global search finds the word %r (%r)" % (word, info))
+            page.screenshot(path=str(out / "ui-chats.png"))
 
         # --- maintenance ----------------------------------------------------
         # The maintenance buttons live in the static markup. They have to be

@@ -3,6 +3,7 @@ data/
 opencode-dashboard-data/
 site/
 server.log
+server.err
 *.log
 __pycache__/
 *.pyc

@@ -165,3 +165,105 @@ def test_static_assets_expose_the_selection_ui(client):
     script = client.get("/static/app.js").text
     assert "sel-box" in script
     assert "select-all" in script
+
+
+# ------------------------------------------------------------------- chats
+def test_conversation_list(client):
+    payload = client.get("/api/conversations?limit=5").json()
+    assert payload["total"] >= 0
+    assert len(payload["items"]) <= 5
+    item = payload["items"][0]
+    for key in ("id", "title", "msg_count", "preview", "state", "kind"):
+        assert key in item
+
+
+def test_conversation_starts_at_the_first_message(client):
+    """The viewer reads a conversation from the beginning - no pagination."""
+    listing = client.get("/api/conversations?limit=1").json()["items"]
+    if not listing:
+        pytest.skip("no sessions in the database")
+    session_id = listing[0]["id"]
+    payload = client.get("/api/sessions/%s/conversation?limit=10" % session_id).json()
+    assert payload["total"] >= 1
+    seqs = [message["seq"] for message in payload["items"]]
+    assert seqs == sorted(seqs)
+    assert payload["offset"] == 0
+    assert payload["has_more"] == (payload["total"] > len(payload["items"]))
+
+
+def test_conversation_never_sends_the_raw_record(client):
+    """Only the readable text may leave the server."""
+    listing = client.get("/api/conversations?limit=1").json()["items"]
+    if not listing:
+        pytest.skip("no sessions in the database")
+    payload = client.get("/api/sessions/%s/conversation?limit=5" % listing[0]["id"]).json()
+    for message in payload["items"]:
+        assert "data" not in message
+        assert "text" in message
+        assert isinstance(message["parts"], list)
+
+
+def test_conversation_from_seq(client):
+    listing = client.get("/api/conversations?limit=1").json()["items"]
+    if not listing:
+        pytest.skip("no sessions in the database")
+    session_id = listing[0]["id"]
+    payload = client.get("/api/sessions/%s/conversation?limit=5" % session_id).json()
+    if not payload["items"]:
+        pytest.skip("the conversation is empty")
+    start = payload["items"][0]["seq"]
+    window = client.get(
+        "/api/sessions/%s/conversation?from_seq=%d&limit=5" % (session_id, start)).json()
+    assert window["items"]
+    assert window["items"][0]["seq"] >= start
+
+
+def test_conversation_matches(client):
+    listing = client.get("/api/conversations?limit=1").json()["items"]
+    if not listing:
+        pytest.skip("no sessions in the database")
+    session_id = listing[0]["id"]
+    payload = client.get("/api/sessions/%s/conversation?limit=1" % session_id).json()
+    if not payload["items"]:
+        pytest.skip("the conversation is empty")
+    # a word that is really in the first message
+    words = payload["items"][0]["text"].split()
+    if not words:
+        pytest.skip("the first message has no text")
+    term = max(words, key=len)
+    if len(term) < 3:
+        pytest.skip("the first message has no usable word")
+    matches = client.get(
+        "/api/sessions/%s/conversation/matches?q=%s" % (session_id, term)).json()
+    assert matches["total"] >= 1
+    for match in matches["items"]:
+        assert "seq" in match
+        assert "snippet" in match
+
+
+def test_conversation_search(client):
+    payload = client.get("/api/conversations/search?q=opencode&scope=user").json()
+    assert payload["query"] == "opencode"
+    assert payload["scope"] == "user"
+    assert isinstance(payload["items"], list)
+    for item in payload["items"]:
+        assert "id" in item
+        assert "hits" in item
+
+
+def test_chat_routes_serve_the_app_shell(client):
+    for path in ("/chats", "/chats/ses_does_not_exist"):
+        response = client.get(path)
+        assert response.status_code == 200, path
+        assert "OpenCode Dashboard" in response.text
+
+
+def test_static_assets_expose_the_chat_viewer(client):
+    index = client.get("/").text
+    assert 'id="view-chats"' in index
+    assert 'id="chat-search"' in index
+    assert 'id="chat-messages"' in index
+    script = client.get("/static/app.js").text
+    assert "/api/conversations" in script
+    assert "chat-matches" in script
+
