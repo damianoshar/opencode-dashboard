@@ -1,9 +1,12 @@
 name: GitHub Pages
 
 on:
+  # Only the main branch publishes the site. A tag push used to deploy as
+  # well, and the two deployments raced each other: the tag build won the
+  # race on GitHub, but the origin kept serving the files of the main build
+  # until the next deployment. One source, one deployment, no race.
   push:
     branches: [main]
-    tags: ["v*"]
   workflow_dispatch:
 
 permissions:

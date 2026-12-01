@@ -264,7 +264,10 @@ python scripts/build_docs.py --repo owner/name
 ```
 
 `.github/workflows/pages.yml` runs the same script on every push to `main`
-and publishes `site/` through GitHub Pages.
+and publishes `site/` through GitHub Pages. Only `main` publishes: a tag
+push used to deploy as well, and the two deployments raced each other - the
+origin then kept serving the files of the older build until the next
+deployment. A tag push still runs the test workflow.
 
 ## Tests
 
