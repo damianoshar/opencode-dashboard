@@ -132,6 +132,14 @@ loading and asks for the search to find the rest.
 Both the **Sessions** and the **Projects** tab have a checkbox column:
 
 * tick single rows, or use the header checkbox to select every row on the page;
+* **shift+click** selects a range: the rows between the last row you clicked
+  and the row you shift+click are selected in one go. It works on the
+  checkbox and on the row itself - on a session row the shift+click selects
+  the range instead of opening the message drawer. Shift+clicking the same
+  checkbox again clears the whole range;
+* the anchor is the last row you clicked without shift, so several
+  shift+clicks can extend the same range. An anchor from another page is
+  ignored - the range then starts at the row you clicked;
 * **Select all N matching** switches to a server-side selection: the active
   filters are sent with the request, so the selection covers every row that
   matches - not only the rows that happen to be on the page;

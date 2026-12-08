@@ -587,6 +587,7 @@ async function renderSessions() {
   const container = $("#sessions-table");
   state.matchingTotal = list.total;
   const checkCell = (s) => `<input type="checkbox" class="sel-box" data-id="${esc(s.id)}"
+      title="Shift+click selects the rows in between"
       ${(state.selectAllMatching || state.selection.has(s.id)) ? "checked" : ""}>`;
   if (state.mode === "grid") {
     container.className = "grid-cards";
@@ -594,6 +595,7 @@ async function renderSessions() {
       <div class="scard" data-id="${esc(s.id)}">
         <div class="scard-head">
           <input type="checkbox" class="sel-box" data-id="${esc(s.id)}"
+            title="Shift+click selects the rows in between"
             ${(state.selectAllMatching || state.selection.has(s.id)) ? "checked" : ""}>
           <h3>${esc(s.title || "(untitled)")}</h3>
         </div>
@@ -606,6 +608,7 @@ async function renderSessions() {
     container.innerHTML = list.items.map((s) => `
       <div class="compact-row" data-id="${esc(s.id)}">
         <input type="checkbox" class="sel-box" data-id="${esc(s.id)}"
+          title="Shift+click selects the rows in between"
           ${(state.selectAllMatching || state.selection.has(s.id)) ? "checked" : ""}>
         <span>${esc(s.created_iso || "")}</span>
         <span class="state state-${esc(s.state)}">${esc(s.state)}</span>
@@ -635,19 +638,47 @@ async function renderSessions() {
     ]), true, list.items.map((s) => s.id));
   }
 
+  const sessionIds = list.items.map((s) => s.id);
   $$("[data-id]", container).forEach((row) => {
     if (row.classList.contains("sel-box")) return;
     row.addEventListener("click", (event) => {
       if (event.target.classList.contains("sel-box")) return;
+      // shift+click selects the rows between the anchor and this one
+      // instead of opening the session
+      if (event.shiftKey) {
+        event.preventDefault();
+        state.selectAllMatching = false;
+        selectRange(state.selection, sessionIds, selectionAnchors.sessions,
+          row.dataset.id, true);
+        selectionAnchors.sessions = row.dataset.id;
+        syncCheckboxes(container, ".sel-box", state.selection);
+        updateSessionBulkBar();
+        return;
+      }
       openSession(row.dataset.id);
     });
   });
   $$(".sel-box", container).forEach((box) => {
-    box.addEventListener("click", (event) => event.stopPropagation());
+    // the change event does not carry the modifier keys, so the click that
+    // caused it has to remember them
+    let shift = false;
+    box.addEventListener("click", (event) => {
+      event.stopPropagation();
+      shift = event.shiftKey;
+    });
     box.addEventListener("change", () => {
       state.selectAllMatching = false;
-      if (box.checked) state.selection.add(box.dataset.id);
-      else state.selection.delete(box.dataset.id);
+      if (shift && selectionAnchors.sessions) {
+        // the whole range follows the checkbox that was clicked
+        selectRange(state.selection, sessionIds, selectionAnchors.sessions,
+          box.dataset.id, box.checked);
+        syncCheckboxes(container, ".sel-box", state.selection);
+      } else {
+        if (box.checked) state.selection.add(box.dataset.id);
+        else state.selection.delete(box.dataset.id);
+        selectionAnchors.sessions = box.dataset.id;
+      }
+      shift = false;
       updateSessionBulkBar();
     });
   });
@@ -657,6 +688,8 @@ async function renderSessions() {
       list.items.every((s) => state.selectAllMatching || state.selection.has(s.id));
     selectAll.addEventListener("change", () => {
       state.selectAllMatching = false;
+      // the whole page is selected: there is no anchor to extend from
+      selectionAnchors.sessions = null;
       list.items.forEach((s) => {
         if (selectAll.checked) state.selection.add(s.id);
         else state.selection.delete(s.id);
@@ -678,6 +711,41 @@ async function renderSessions() {
 }
 
 /* --------------------------------------------------------- bulk selection */
+/**
+ * The row a selection was started from. A plain click sets the anchor, a
+ * click with shift held extends the selection from the anchor to the row
+ * that was clicked - the way a file manager does it.
+ */
+const selectionAnchors = { sessions: null, projects: null };
+
+/**
+ * Select (or clear) every row between the anchor and the clicked one.
+ *
+ * `pageIds` holds the ids of the rows that are on the page, in the order
+ * they are shown. An anchor that is not on this page is ignored - the
+ * selection then starts at the clicked row.
+ */
+function selectRange(selection, pageIds, anchor, id, checked) {
+  const index = pageIds.indexOf(id);
+  const anchorIndex = anchor ? pageIds.indexOf(anchor) : -1;
+  if (index >= 0 && anchorIndex >= 0 && anchorIndex !== index) {
+    const from = Math.min(anchorIndex, index);
+    const to = Math.max(anchorIndex, index);
+    for (let i = from; i <= to; i += 1) {
+      if (checked) selection.add(pageIds[i]);
+      else selection.delete(pageIds[i]);
+    }
+  }
+  return index >= 0;
+}
+
+/** The checkboxes follow the selection, also after a range was selected. */
+function syncCheckboxes(container, selector, selection, allMatching = false) {
+  $$(selector, container).forEach((box) => {
+    box.checked = allMatching || selection.has(box.dataset.id);
+  });
+}
+
 function updateSessionBulkBar() {
   const bar = $("#session-bulkbar");
   if (!bar) return;
@@ -1285,6 +1353,7 @@ async function renderProjects() {
     "Project", "Directory", "Sessions", "Messages", "Cost", "On disk", "Created", "Active",
   ], data.items.map((p) => [
     `<input type="checkbox" class="sel-box project-sel" data-id="${esc(p.id)}"
+      title="Shift+click selects the rows in between"
       ${(state.projectSelectAllMatching || state.projectSelection.has(p.id)) ? "checked" : ""}>`,
     `<span class="truncate mono" title="${esc(p.id)}">${esc(p.id)}</span>`,
     `<span class="truncate mono clickable" data-project="${esc(p.id)}" title="${esc(p.worktree)}">${esc(p.worktree)}</span>`,
@@ -1295,11 +1364,45 @@ async function renderProjects() {
     esc(fmtDate(p.time_created)),
     esc(fmtDate(p.time_active)),
   ]), true);
-  $$(".project-sel").forEach((box) => {
+  const projectIds = data.items.map((p) => p.id);
+  const projectRows = $("#projects-table");
+  // shift+click on a row selects the rows between the anchor and this one
+  $$("tbody tr", projectRows).forEach((row, index) => {
+    row.addEventListener("click", (event) => {
+      if (event.target.closest(".project-sel")) return;
+      if (event.target.closest("[data-project]")) return;
+      if (!event.shiftKey) return;
+      event.preventDefault();
+      const id = projectIds[index];
+      if (!id) return;
+      state.projectSelectAllMatching = false;
+      selectRange(state.projectSelection, projectIds, selectionAnchors.projects, id, true);
+      selectionAnchors.projects = id;
+      syncCheckboxes(projectRows, ".project-sel", state.projectSelection);
+      updateProjectBulkBar();
+    });
+  });
+  $$(".project-sel", projectRows).forEach((box) => {
+    // the change event does not carry the modifier keys, so the click that
+    // caused it has to remember them
+    let shift = false;
+    box.addEventListener("click", (event) => {
+      event.stopPropagation();
+      shift = event.shiftKey;
+    });
     box.addEventListener("change", () => {
       state.projectSelectAllMatching = false;
-      if (box.checked) state.projectSelection.add(box.dataset.id);
-      else state.projectSelection.delete(box.dataset.id);
+      if (shift && selectionAnchors.projects) {
+        // the whole range follows the checkbox that was clicked
+        selectRange(state.projectSelection, projectIds, selectionAnchors.projects,
+          box.dataset.id, box.checked);
+        syncCheckboxes(projectRows, ".project-sel", state.projectSelection);
+      } else {
+        if (box.checked) state.projectSelection.add(box.dataset.id);
+        else state.projectSelection.delete(box.dataset.id);
+        selectionAnchors.projects = box.dataset.id;
+      }
+      shift = false;
       updateProjectBulkBar();
     });
   });
@@ -1309,6 +1412,8 @@ async function renderProjects() {
       data.items.every((p) => state.projectSelectAllMatching || state.projectSelection.has(p.id));
     selectAll.addEventListener("change", () => {
       state.projectSelectAllMatching = false;
+      // the whole page is selected: there is no anchor to extend from
+      selectionAnchors.projects = null;
       data.items.forEach((p) => {
         if (selectAll.checked) state.projectSelection.add(p.id);
         else state.projectSelection.delete(p.id);

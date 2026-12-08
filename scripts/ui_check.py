@@ -42,6 +42,20 @@ def main() -> int:
         if not condition:
             failures.append(message)
 
+    def shift_click(page, selector: str, index: int) -> None:
+        """A shift+click on a row.
+
+        The event is dispatched directly: a real click would scroll the row
+        into view and could land on the message drawer that an earlier click
+        opened.
+        """
+        page.eval_on_selector_all(
+            selector,
+            "(els, i) => els[i].dispatchEvent(new MouseEvent('click', "
+            "{bubbles: true, shiftKey: true}))",
+            index,
+        )
+
     base = args.url.rstrip("/")
 
     with sync_playwright() as pw:
@@ -241,6 +255,56 @@ def main() -> int:
         check("1 selected" in count, "bulk bar reports the selection (%r)" % count)
         page.screenshot(path=str(out / "ui-sessions-selection.png"))
 
+        # --- shift+click ----------------------------------------------------
+        # A click with shift held selects every row between the anchor and
+        # the clicked one.
+        boxes = page.query_selector_all("#sessions-table .sel-box")
+        if len(boxes) > 5:
+            boxes[4].click(modifiers=["Shift"])
+            page.wait_for_timeout(500)
+            checked = page.query_selector_all("#sessions-table .sel-box:checked")
+            check(len(checked) == 5,
+                  "shift+click selects the rows in between (%d checked)" % len(checked))
+            check("5 selected" in page.inner_text("#session-selection-count"),
+                  "the bulk bar counts the range (%r)"
+                  % page.inner_text("#session-selection-count"))
+            page.screenshot(path=str(out / "ui-sessions-shift.png"))
+
+            # the same click again clears the whole range
+            boxes[4].click(modifiers=["Shift"])
+            page.wait_for_timeout(500)
+            checked = page.query_selector_all("#sessions-table .sel-box:checked")
+            check(len(checked) == 0,
+                  "shift+click again clears the range (%d checked)" % len(checked))
+
+        # a shift+click on a row selects the range instead of opening the
+        # message drawer
+        rows = page.query_selector_all("#sessions-table tbody tr")
+        if len(rows) > 5:
+            shift_click(page, "#sessions-table tbody tr", 0)
+            page.wait_for_timeout(300)
+            shift_click(page, "#sessions-table tbody tr", 4)
+            page.wait_for_timeout(500)
+            checked = page.query_selector_all("#sessions-table .sel-box:checked")
+            check(len(checked) == 5,
+                  "shift+click on a row selects the range (%d checked)" % len(checked))
+            check(not page.is_visible("#drawer"),
+                  "shift+click on a row does not open the drawer")
+
+        # a plain click on a row still opens the session
+        page.query_selector_all("#sessions-table tbody tr")[0].click()
+        page.wait_for_timeout(900)
+        check(page.is_visible("#drawer"), "a plain row click still opens the drawer")
+        page.click("#drawer-close")
+        page.wait_for_timeout(400)
+
+        if page.is_visible('#session-bulkbar [data-bulk="clear"]'):
+            page.click('#session-bulkbar [data-bulk="clear"]')
+            page.wait_for_timeout(400)
+        # the select-all check below needs a selection to start from
+        page.check("#sessions-table .sel-box")
+        page.wait_for_timeout(300)
+
         page.click('#session-bulkbar [data-bulk="select-all"]')
         page.wait_for_timeout(600)
         count = page.inner_text("#session-selection-count")
@@ -271,6 +335,27 @@ def main() -> int:
         count = page.inner_text("#project-selection-count")
         check("1 selected" in count, "project bulk bar reports the selection (%r)" % count)
         page.screenshot(path=str(out / "ui-projects-selection.png"))
+
+        # shift+click selects the rows in between, on the checkbox and on
+        # the row itself
+        pboxes = page.query_selector_all("#projects-table .project-sel")
+        if len(pboxes) > 3:
+            pboxes[2].click(modifiers=["Shift"])
+            page.wait_for_timeout(500)
+            checked = page.query_selector_all("#projects-table .project-sel:checked")
+            check(len(checked) == 3,
+                  "shift+click selects the projects in between (%d checked)" % len(checked))
+
+        prows = page.query_selector_all("#projects-table tbody tr")
+        if len(prows) > 3:
+            shift_click(page, "#projects-table tbody tr", 0)
+            page.wait_for_timeout(300)
+            shift_click(page, "#projects-table tbody tr", 3)
+            page.wait_for_timeout(500)
+            checked = page.query_selector_all("#projects-table .project-sel:checked")
+            check(len(checked) == 4,
+                  "shift+click on a project row selects the range (%d checked)"
+                  % len(checked))
 
         # --- delete an empty project ----------------------------------------
         if not args.skip_delete:
