@@ -317,6 +317,15 @@ class Migration:
         stale_busy = [row for row in busy if row["stale"]]
 
         logs = self._log_conflicts()
+        problem_ids = {row["id"] for row in counters}
+        active_log_sessions = [sid for sid in logs["sessions"] if sid in problem_ids]
+        logs["active_sessions"] = active_log_sessions
+        logs["historical_sessions"] = [sid for sid in logs["sessions"]
+                                       if sid not in problem_ids]
+        # An error line that names only sessions with a healthy counter is a
+        # leftover of the old failure; without a session id we cannot tell.
+        logs["active"] = bool(logs["hits"] and (active_log_sessions or not logs["sessions"]))
+        logs["historical"] = bool(logs["hits"] and not logs["active"])
         diagnosis = []
         if counters:
             diagnosis.append(
@@ -331,11 +340,12 @@ class Migration:
             diagnosis.append(
                 "%d row(s) still point into another user profile - rewrite them to %s."
                 % (sum(e["rows"] for e in path_drift), Path.home()))
-        if logs["hits"]:
+        if logs["active"]:
+            named = active_log_sessions or logs["sessions"]
             diagnosis.append(
                 "The OpenCode log contains %d sequence-collision error line(s)%s."
                 % (logs["hits"],
-                   " for " + ", ".join(logs["sessions"][:3]) if logs["sessions"] else ""))
+                   " for " + ", ".join(named[:3]) if named else ""))
         if duplicates:
             diagnosis.append("%d duplicated (session, seq) pair(s) already exist."
                              % len(duplicates))

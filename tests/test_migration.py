@@ -270,6 +270,42 @@ def test_health_finds_counters_busy_and_foreign_paths(migration, scratch_db):
     assert any("profile" in line for line in health["diagnosis"])
 
 
+def test_health_marks_log_lines_historical_when_the_counter_is_clean(migration, scratch_db):
+    con = sqlite3.connect(scratch_db)
+    con.execute(
+        "INSERT INTO session_v2 VALUES ('ses_log','p1','C:/tmp/one','log','slug-log',"
+        "'build',NULL,NULL,NULL,1,1,NULL,NULL,NULL,NULL,NULL)")
+    con.execute(
+        "INSERT INTO session_message VALUES ('lm1','ses_log','user',1,1,1,'{}')")
+    con.execute("INSERT INTO event_sequence VALUES ('ses_log', 1, NULL)")
+    con.commit()
+    con.close()
+
+    log_dir = scratch_db.parent / "opencode" / "log"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    (log_dir / "opencode.log").write_text(
+        "ERROR UNIQUE constraint failed: session_message.session_id, session_message.seq\n"
+        "  session_id: ses_log\n", encoding="utf-8")
+
+    health = migration.health()
+    assert health["logs"]["hits"] >= 1
+    assert health["logs"]["historical"] is True
+    assert health["logs"]["active"] is False
+    assert "ses_log" in health["logs"]["historical_sessions"]
+    assert not any("sequence-collision" in line for line in health["diagnosis"])
+
+    con = sqlite3.connect(scratch_db)
+    con.execute("DELETE FROM event_sequence WHERE aggregate_id='ses_log'")
+    con.commit()
+    con.close()
+
+    health = migration.health()
+    assert health["logs"]["historical"] is False
+    assert health["logs"]["active"] is True
+    assert "ses_log" in health["logs"]["active_sessions"]
+    assert any("sequence-collision" in line for line in health["diagnosis"])
+
+
 def test_clear_stale_busy(migration, scratch_db):
     con = sqlite3.connect(scratch_db)
     con.execute("UPDATE session_v2 SET time_busy=?, time_idle=0, time_suspended=? "

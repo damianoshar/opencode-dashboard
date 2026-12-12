@@ -1687,7 +1687,8 @@ function renderMigrationHealth(health) {
     ["stale busy", fmtNum(health.busy.stale.length)],
     ["foreign path rows", fmtNum(health.path_drift.rows)],
     ["duplicate sequences", fmtNum(health.duplicate_sequences.length)],
-    ["log collision lines", fmtNum(health.logs.hits)],
+    ["log collision lines", fmtNum(health.logs.hits)
+      + (health.logs.historical ? " (historical)" : "")],
   ]);
   $("#mig-diagnosis").innerHTML = `<ul class="muted small">${health.diagnosis
     .map((line) => `<li>${esc(line)}</li>`).join("")}</ul>`;
@@ -1717,8 +1718,13 @@ function renderMigrationHealth(health) {
       esc(Object.entries(item.tables || {}).map(([t, n]) => `${t}:${n}`).join(", ")),
     ]));
 
+  const historicalLogs = health.logs.historical
+    ? `<p class="muted small">These lines predate the current counters: ${esc(
+        (health.logs.historical_sessions || []).join(", ") || "the affected sessions")}
+        now verify clean. They are kept in the log, but they are not a current failure.</p>`
+    : "";
   $("#mig-logs").innerHTML = health.logs.samples.length
-    ? `<pre class="result">${esc(health.logs.samples.join("\n"))}</pre>`
+    ? historicalLogs + `<pre class="result">${esc(health.logs.samples.join("\n"))}</pre>`
     : `<p class="muted small">No sequence-collision lines in ${esc(
         (health.logs.files || []).join(", ") || "the recent log files")}.</p>`;
 

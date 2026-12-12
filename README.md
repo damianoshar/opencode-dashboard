@@ -248,7 +248,9 @@ The tab reads the live database and reports:
   still point into another user's home directory;
 * **duplicate `(session_id, seq)` pairs** and the sequence-collision lines in
   the recent OpenCode logs (`SQLiteError` / `UNIQUE constraint failed:
-  session_message.session_id, session_message.seq`).
+  session_message.session_id, session_message.seq`). A log line whose session
+  now has a healthy counter is marked **historical**: the log keeps the old
+  error, but it is not reported as a current failure.
 
 Each finding has a repair: align the counters (`repair-sequences`), clear the
 stale busy flags, or rewrite the foreign paths. Every repair is written to
@@ -358,7 +360,7 @@ deployment. A tag push still runs the test workflow.
 ## Tests
 
 ```powershell
-.\run-tests.ps1            # everything (72 tests)
+.\run-tests.ps1            # everything (73 tests)
 .\run-tests.ps1 -Live      # only the tests that read the live database
 .\run-tests.ps1 -Scratch   # only the tests that use a temp database
 .\run-tests.ps1 -Verbose   # full pytest output
