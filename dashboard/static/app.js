@@ -23,6 +23,10 @@ const state = {
   projectSelectAllMatching: false,
   projectMatchingTotal: 0,
   lastError: "",
+  migrationBound: false,
+  migrationHealth: null,
+  migrationAnalysis: null,
+  migrationSource: "",
   chats: {
     list: [],
     query: "",
@@ -137,6 +141,7 @@ const ROUTES = {
   directories: "/directories",
   backups: "/backups",
   maintenance: "/maintenance",
+  migration: "/migration",
   schema: "/schema",
   storage: "/storage",
 };
@@ -360,6 +365,7 @@ async function renderView() {
     case "directories": return renderDirectories();
     case "backups": return renderBackups();
     case "maintenance": return renderMaintenance();
+    case "migration": return renderMigration();
     case "schema": return renderSchema();
     case "storage": return renderStorage();
     default: return undefined;
@@ -1636,6 +1642,278 @@ function bindMaintenance() {
       }
     });
   });
+}
+
+/* ------------------------------------------------------------ migration */
+async function renderMigration() {
+  bindMigration();
+  await loadMigrationHealth();
+}
+
+function bindMigration() {
+  if (state.migrationBound) return;
+  state.migrationBound = true;
+  $("#mig-health-refresh").addEventListener("click", loadMigrationHealth);
+  $("#mig-analyze").addEventListener("click", analyzeMigrationSource);
+  $("#mig-import").addEventListener("click", importMigrationSessions);
+  $("#mig-repair-counters").addEventListener("click", async () => {
+    if (!window.confirm("Align every event counter with the newest message seq? "
+      + "This is the repair that makes imported sessions accept prompts again.")) return;
+    const result = await runMaintenance("repair-sequences", {}, "#mig-repair-result");
+    if (result) await loadMigrationHealth();
+  });
+  $("#mig-clear-busy").addEventListener("click", clearMigrationBusy);
+  $("#mig-rewrite-paths").addEventListener("click", rewriteMigrationPaths);
+}
+
+async function loadMigrationHealth() {
+  try {
+    const health = await api("/api/migration/health?stale_minutes=30");
+    state.migrationHealth = health;
+    renderMigrationHealth(health);
+  } catch (err) {
+    $("#mig-health").innerHTML = `<div class="result err">${esc(err.message)}</div>`;
+  }
+}
+
+function renderMigrationHealth(health) {
+  $("#mig-health-at").textContent = `checked ${health.checked_at}`;
+  $("#mig-health").innerHTML = kvRows([
+    ["database", health.database],
+    ["sessions", fmtNum(health.sessions)],
+    ["target home", health.target_home],
+    ["counter problems", fmtNum(health.sequence.total)],
+    ["busy sessions", fmtNum(health.busy.total)],
+    ["stale busy", fmtNum(health.busy.stale.length)],
+    ["foreign path rows", fmtNum(health.path_drift.rows)],
+    ["duplicate sequences", fmtNum(health.duplicate_sequences.length)],
+    ["log collision lines", fmtNum(health.logs.hits)],
+  ]);
+  $("#mig-diagnosis").innerHTML = `<ul class="muted small">${health.diagnosis
+    .map((line) => `<li>${esc(line)}</li>`).join("")}</ul>`;
+
+  $("#mig-seq-table").innerHTML = tableHtml(
+    ["Session", "Title", "Counter", "Max seq", "Behind"],
+    health.sequence.problems.map((item) => [
+      esc(item.id), esc(item.title || "—"),
+      item.counter === null || item.counter === undefined ? "missing" : fmtNum(item.counter),
+      fmtNum(item.max_seq),
+      fmtNum(Math.max(0, (item.max_seq || 0) - (item.counter || 0))),
+    ]));
+
+  $("#mig-busy-table").innerHTML = tableHtml(
+    ["Session", "Title", "Busy for (min)", "Stale"],
+    health.busy.items.map((item) => [
+      esc(item.id), esc(item.title || "—"), fmtNum(item.age_minutes),
+      item.stale ? "yes" : "no",
+    ]));
+
+  $("#mig-paths-table").innerHTML = tableHtml(
+    ["Root", "User", "Style", "Rows", "Proposed", "Tables"],
+    health.path_drift.items.map((item) => [
+      `<span class="mono">${esc(item.root)}</span>`,
+      esc(item.user), esc(item.style), fmtNum(item.rows),
+      `<span class="mono">${esc(item.proposed)}</span>`,
+      esc(Object.entries(item.tables || {}).map(([t, n]) => `${t}:${n}`).join(", ")),
+    ]));
+
+  $("#mig-logs").innerHTML = health.logs.samples.length
+    ? `<pre class="result">${esc(health.logs.samples.join("\n"))}</pre>`
+    : `<p class="muted small">No sequence-collision lines in ${esc(
+        (health.logs.files || []).join(", ") || "the recent log files")}.</p>`;
+
+  const source = $("#mig-source");
+  if (!source.value && health.default_source) source.value = health.default_source.path;
+  $("#mig-source-hint").textContent = health.default_source.exists
+    ? "found in Downloads" : "not found - enter the path of the database you copied";
+  $("#mig-rewrite-paths").disabled = !health.path_drift.rows;
+  $("#mig-clear-busy").disabled = !health.busy.stale.length;
+}
+
+async function analyzeMigrationSource() {
+  const source = $("#mig-source").value.trim();
+  if (!source) {
+    toast("enter the path of the database to analyze", "err");
+    return;
+  }
+  state.migrationSource = source;
+  $("#mig-analysis").innerHTML = `<p class="muted small">analyzing ${esc(source)}…</p>`;
+  try {
+    const analysis = await api(`/api/migration/analyze${queryString({
+      source, rewrite_payloads: $("#mig-import-payloads").checked,
+    })}`);
+    state.migrationAnalysis = analysis;
+    renderMigrationAnalysis(analysis);
+  } catch (err) {
+    state.migrationAnalysis = null;
+    $("#mig-analysis").innerHTML = `<div class="result err">${esc(err.message)}</div>`;
+    $("#mig-import").disabled = true;
+    $("#mig-import-hint").textContent = "";
+  }
+}
+
+function renderMigrationAnalysis(analysis) {
+  const source = analysis.source;
+  const stats = [
+    ["source sessions", source.sessions],
+    ["new sessions", analysis.sessions.new],
+    ["existing (skipped)", analysis.sessions.existing],
+    ["new messages", analysis.messages.new],
+    ["new parts", analysis.parts.new],
+    ["new projects", analysis.projects.new.length],
+    ["source migrations", source.migrations ?? "?"],
+    ["live migrations", analysis.live.migrations ?? "?"],
+  ];
+  const warnings = analysis.warnings.length
+    ? `<ul class="muted small">${analysis.warnings
+        .map((line) => `<li>${esc(line)}</li>`).join("")}</ul>` : "";
+  const problems = analysis.problems.length
+    ? `<div class="result err">${esc(analysis.problems.join("\n"))}</div>` : "";
+  const roots = analysis.paths.roots.length ? tableHtml(
+    ["Old root", "User", "Style", "Rows", "Will become"],
+    analysis.paths.roots.map((root) => [
+      `<span class="mono">${esc(root.root)}</span>`, esc(root.user), esc(root.style),
+      fmtNum(root.rows), `<span class="mono">${esc(root.proposed)}</span>`,
+    ])) : `<p class="muted small">No old profile paths found.</p>`;
+  const truncated = analysis.truncated.length ? tableHtml(
+    ["Session", "Title", "Source messages", "Live messages", "Missing", ""],
+    analysis.truncated.map((row) => [
+      esc(row.id), esc(row.title || "—"), fmtNum(row.source_messages),
+      fmtNum(row.live_messages), fmtNum(row.missing),
+      `<button class="btn" data-repair-history="${esc(row.id)}">Repair</button>`,
+    ])) : `<p class="muted small">No truncated session history.</p>`;
+
+  $("#mig-analysis").innerHTML = `
+    <div class="statline">${stats.map(([label, value]) =>
+      `<span><b>${esc(value)}</b> ${esc(label)}</span>`).join("")}</div>
+    ${problems}${warnings}
+    <h3>Path rewrite</h3>${roots}
+    <h3>Existing sessions with more history in the source</h3>${truncated}
+    <details><summary class="muted small">raw analysis</summary>
+      <pre class="result">${esc(JSON.stringify(analysis, null, 2))}</pre></details>`;
+
+  $("#mig-import").disabled = !analysis.can_import;
+  $("#mig-import-hint").textContent = analysis.can_import
+    ? `${analysis.sessions.new} session(s), ${analysis.messages.new} message(s), `
+      + `${analysis.parts.new} part(s) will be merged.`
+    : "nothing can be imported from this database";
+
+  $$("#mig-analysis [data-repair-history]").forEach((button) => {
+    button.addEventListener("click", () => repairMigrationHistory(button));
+  });
+}
+
+async function repairMigrationHistory(button) {
+  const id = button.dataset.repairHistory;
+  const source = state.migrationSource;
+  if (!source) return;
+  if (!window.confirm(`Restore the full history of ${id} from the source database?\n`
+    + "Messages written after the move are kept and appended at the end.\n"
+    + "A backup is written first.")) return;
+  button.disabled = true;
+  try {
+    const result = await api("/api/migration/repair-history", {
+      method: "POST",
+      body: JSON.stringify({
+        source, ids: [id], confirm: true,
+        rewrite_payloads: $("#mig-import-payloads").checked,
+      }),
+    });
+    toast(result.message || "history repaired", result.ok ? "ok" : "err");
+    await loadMigrationHealth();
+    await analyzeMigrationSource();
+  } catch (err) {
+    toast(err.message, "err");
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function clearMigrationBusy() {
+  const health = state.migrationHealth;
+  const stale = (health && health.busy.stale) || [];
+  if (!stale.length) {
+    toast("no stale busy sessions", "err");
+    return;
+  }
+  if (!window.confirm(`Clear the busy flag of ${stale.length} session(s)?\n`
+    + stale.map((item) => `${item.id}  ${item.title || ""}`).join("\n"))) return;
+  try {
+    const result = await api("/api/migration/clear-busy", {
+      method: "POST",
+      body: JSON.stringify({ ids: stale.map((item) => item.id), confirm: true }),
+    });
+    $("#mig-repair-result").className = `result ${result.ok ? "ok" : "err"}`;
+    $("#mig-repair-result").textContent = JSON.stringify(result, null, 2);
+    toast(result.message || "busy flags cleared", result.ok ? "ok" : "err");
+    await loadMigrationHealth();
+  } catch (err) {
+    $("#mig-repair-result").className = "result err";
+    $("#mig-repair-result").textContent = err.message;
+    toast(err.message, "err");
+  }
+}
+
+async function rewriteMigrationPaths() {
+  const health = state.migrationHealth;
+  if (!health || !health.path_drift.rows) {
+    toast("no foreign profile paths", "err");
+    return;
+  }
+  const users = [...new Set(health.path_drift.items.map((item) => item.user))];
+  const payloads = $("#mig-rewrite-payloads").checked;
+  if (!window.confirm(`Rewrite ${health.path_drift.rows} row(s) from `
+    + `${users.join(", ")} to ${health.target_home}?\n`
+    + "A backup is written first. Only the profile roots listed above are touched.")) return;
+  try {
+    const result = await api("/api/migration/rewrite-paths", {
+      method: "POST",
+      body: JSON.stringify({ users, payloads, confirm: true }),
+    });
+    $("#mig-repair-result").className = `result ${result.ok ? "ok" : "err"}`;
+    $("#mig-repair-result").textContent = JSON.stringify(result, null, 2);
+    toast(result.message || "paths rewritten", result.ok ? "ok" : "err");
+    await loadMigrationHealth();
+  } catch (err) {
+    $("#mig-repair-result").className = "result err";
+    $("#mig-repair-result").textContent = err.message;
+    toast(err.message, "err");
+  }
+}
+
+async function importMigrationSessions() {
+  const analysis = state.migrationAnalysis;
+  if (!analysis || !analysis.can_import) {
+    toast("analyze a source database first", "err");
+    return;
+  }
+  const sessions = analysis.sessions.new;
+  if (!window.confirm(`Import ${sessions} session(s) from\n${analysis.source.path}\n\n`
+    + "into the live database? Sessions that already exist are skipped.\n"
+    + "A backup is written first.")) return;
+  const button = $("#mig-import");
+  button.disabled = true;
+  try {
+    const result = await api("/api/migration/import", {
+      method: "POST",
+      body: JSON.stringify({
+        source: analysis.source.path, confirm: true,
+        rewrite_payloads: $("#mig-import-payloads").checked,
+      }),
+    });
+    $("#mig-import-result").className = `result ${result.ok ? "ok" : "err"}`;
+    $("#mig-import-result").textContent = JSON.stringify(result, null, 2);
+    toast(result.message || "import finished", result.ok ? "ok" : "err");
+    await loadFacets();
+    await loadMigrationHealth();
+    await analyzeMigrationSource();
+  } catch (err) {
+    $("#mig-import-result").className = "result err";
+    $("#mig-import-result").textContent = err.message;
+    toast(err.message, "err");
+  } finally {
+    button.disabled = !state.migrationAnalysis || !state.migrationAnalysis.can_import;
+  }
 }
 
 /* ---------------------------------------------------------------- schema */

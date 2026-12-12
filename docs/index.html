@@ -50,7 +50,7 @@
   </section>
 
   <section class="section" id="features">
-    <h2>Nine views, one database</h2>
+    <h2>Ten views, one database</h2>
     <p class="section-lead">Every tab has its own URL, so a page can be bookmarked, reloaded and shared.</p>
     <div class="grid">
       <article class="card">
@@ -80,6 +80,10 @@
       <article class="card">
         <h3>Maintenance</h3>
         <p>Backup, verify, checkpoint, vacuum, prune projects, prune orphan counters, move sessions, export Markdown, export and restore a bundle, repair event sequences, delete sessions and projects.</p>
+      </article>
+      <article class="card">
+        <h3>Migration</h3>
+        <p>Health of a database that moved to another PC: counter drift, stuck busy sessions and foreign profile paths, with one-click repairs. Merge the sessions of another <code>opencode.db</code> with path rewriting and automatic <code>event_sequence</code> creation.</p>
       </article>
       <article class="card">
         <h3>Schema</h3>
@@ -178,6 +182,9 @@ python -m dashboard.app</code></pre>
           <tr><td><code>GET /api/backups</code></td><td>every backup that can be found</td></tr>
           <tr><td><code>GET /api/schema</code></td><td>tables, columns, indexes, foreign keys</td></tr>
           <tr><td><code>POST /api/maintenance/{operation}</code></td><td>backup, vacuum, move, delete, export, repair…</td></tr>
+          <tr><td><code>GET /api/migration/health</code></td><td>counter drift, stuck busy sessions, foreign paths</td></tr>
+          <tr><td><code>GET /api/migration/analyze</code></td><td>preview an import from another database</td></tr>
+          <tr><td><code>POST /api/migration/{operation}</code></td><td>import, rewrite paths, repair history, clear busy</td></tr>
           <tr><td><code>GET /api/export/{kind}.csv</code></td><td>CSV export of the filtered set</td></tr>
         </tbody>
       </table>
@@ -193,7 +200,7 @@ python -m dashboard.app</code></pre>
       </article>
       <article class="card">
         <h3><code>ui_check.py</code></h3>
-        <p>A Playwright check of the routing, the conversation viewer, the selection UI and the delete flow. It refuses the destructive prompt by design.</p>
+        <p>A Playwright check of the routing, the conversation viewer, the selection UI, the migration tab and the delete flow. It refuses the destructive prompt by design.</p>
       </article>
       <article class="card">
         <h3><code>restore_sessions.py</code></h3>

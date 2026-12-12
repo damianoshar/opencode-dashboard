@@ -30,6 +30,7 @@
   <button class="tab" data-view="directories">Directories</button>
   <button class="tab" data-view="backups">Backups</button>
   <button class="tab" data-view="maintenance">Maintenance</button>
+  <button class="tab" data-view="migration">Migration</button>
   <button class="tab" data-view="schema">Schema</button>
   <button class="tab" data-view="storage">Storage & Logs</button>
 </nav>
@@ -278,6 +279,87 @@
     <div class="card">
       <h2>Audit log</h2>
       <div id="audit-table" class="table-wrap"></div>
+    </div>
+  </section>
+
+  <!-- MIGRATION -->
+  <section class="view hidden" id="view-migration">
+    <div class="grid-2">
+      <div class="card">
+        <h2>After the move</h2>
+        <p class="muted small">A database copied from another PC keeps the old profile paths, and an import can miss the
+          <code>event_sequence</code> counters. OpenCode then allocates a message seq that already exists, the insert
+          fails, and the session is stuck busy. These checks find that state in the live database.</p>
+        <div class="row">
+          <button id="mig-health-refresh" class="btn">Check again</button>
+          <span id="mig-health-at" class="muted small"></span>
+        </div>
+        <div id="mig-diagnosis"></div>
+        <div id="mig-health" class="kv"></div>
+      </div>
+      <div class="card">
+        <h2>Repair the live database</h2>
+        <p class="muted small">Each repair writes a backup before it changes anything and is recorded in
+          <code>data/audit.log</code>. The OpenCode service keeps running.</p>
+        <div class="row">
+          <button id="mig-repair-counters" class="btn">Repair counters</button>
+          <button id="mig-clear-busy" class="btn">Clear stale busy flags</button>
+        </div>
+        <div class="row">
+          <label class="check"><input type="checkbox" id="mig-rewrite-payloads">
+            rewrite prompts and tool output too</label>
+          <button id="mig-rewrite-paths" class="btn">Rewrite old profile paths</button>
+        </div>
+        <div id="mig-repair-result" class="result"></div>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <h2>Counter drift</h2>
+        <p class="muted small">Sessions whose next message seq would collide with an existing one.</p>
+        <div id="mig-seq-table" class="table-wrap"></div>
+      </div>
+      <div class="card">
+        <h2>Stuck busy sessions</h2>
+        <p class="muted small">Sessions the app still shows as running after a failed write.</p>
+        <div id="mig-busy-table" class="table-wrap"></div>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <h2>Foreign profile paths</h2>
+        <p class="muted small">Rows that still point into another user's home directory.</p>
+        <div id="mig-paths-table" class="table-wrap"></div>
+      </div>
+      <div class="card">
+        <h2>Sequence collisions in the log</h2>
+        <p class="muted small">The error lines that show the counter is behind the imported history.</p>
+        <div id="mig-logs"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Import from another opencode.db</h2>
+      <p class="muted small">Merges sessions that are missing from this database. Existing sessions and projects are
+        never replaced. Paths of the old user profile are rewritten to yours, and an <code>event_sequence</code>
+        counter is created for every imported session from its highest message seq.</p>
+      <div class="row">
+        <input id="mig-source" class="input grow" placeholder="path to the other opencode.db">
+        <button id="mig-analyze" class="btn btn-primary">Analyze</button>
+      </div>
+      <div class="row">
+        <label class="check"><input type="checkbox" id="mig-import-payloads" checked>
+          rewrite message text too</label>
+        <span id="mig-source-hint" class="muted small"></span>
+      </div>
+      <div id="mig-analysis"></div>
+      <div class="row">
+        <button id="mig-import" class="btn btn-primary" disabled>Import sessions</button>
+        <span id="mig-import-hint" class="muted small"></span>
+      </div>
+      <div id="mig-import-result" class="result"></div>
     </div>
   </section>
 

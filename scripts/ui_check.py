@@ -13,6 +13,7 @@ row.
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
 from pathlib import Path
@@ -185,8 +186,13 @@ def main() -> int:
                     page.check('input[name=chat-scope][value=all]')
                     page.wait_for_timeout(500)
                 page.fill("#chat-search", word)
-                page.wait_for_timeout(8000)
+                page.wait_for_timeout(800)
                 info = page.inner_text("#chat-search-info")
+                for _ in range(60):
+                    if "searching" not in info.lower():
+                        break
+                    page.wait_for_timeout(1000)
+                    info = page.inner_text("#chat-search-info")
                 check("contain" in info.lower(),
                       "the global search finds the word %r (%r)" % (word, info))
             page.screenshot(path=str(out / "ui-chats.png"))
@@ -240,6 +246,64 @@ def main() -> int:
               % result.replace("\n", " ")[:120])
         page.screenshot(path=str(out / "ui-maintenance.png"))
         page.unroute("**/api/backups/status*")
+
+        # --- migration ------------------------------------------------------
+        # The live view is read-only. Analysis is stubbed with a canned payload:
+        # the point is the form, the rendered preview and the disabled/enabled
+        # import button - not a multi-gigabyte scan.
+        page.goto(base + "/migration", timeout=30000)
+        page.wait_for_selector("#view-migration:not(.hidden)", timeout=15000)
+        page.wait_for_timeout(1200)
+        check(page.url.replace(base, "") == "/migration",
+              "the migration view has its own route")
+        check(page.is_visible("#mig-health"), "the migration health card renders")
+        check(len(page.inner_text("#mig-health")) > 20,
+              "the health card shows counters and paths")
+        check("found" in page.inner_text("#mig-source-hint")
+              or "not found" in page.inner_text("#mig-source-hint"),
+              "the default source database is described")
+
+        analysis = {
+            "source": {"path": "C:/tmp/source.db", "sessions": 2, "migrations": 70},
+            "live": {"migrations": 62},
+            "sessions": {"total": 2, "new": 2, "existing": 0,
+                         "new_ids": ["ses_a", "ses_b"]},
+            "messages": {"new": 10}, "parts": {"new": 12},
+            "projects": {"new": [{"id": "p1", "worktree": "C:/Users/newuser/x"}]},
+            "paths": {
+                "target_home": "C:/Users/newuser",
+                "roots": [{"root": "C:/Users/olduser", "user": "olduser",
+                           "style": "drive", "rows": 3,
+                           "proposed": "C:/Users/newuser"}],
+                "old_users": ["olduser"], "rewrite_payloads": True,
+            },
+            "counters": {"source_has_table": False, "missing_in_source": 2,
+                         "will_create": 2},
+            "truncated": [{"id": "ses_trunc", "title": "truncated", "source_messages": 4,
+                           "live_messages": 2, "missing": 2}],
+            "warnings": ["old profile paths will be rewritten"],
+            "problems": [], "can_import": True,
+        }
+        page.route(
+            "**/api/migration/analyze*",
+            lambda route: route.fulfill(
+                status=200, content_type="application/json",
+                body=json.dumps(analysis)),
+        )
+        page.fill("#mig-source", "C:/tmp/source.db")
+        page.click("#mig-analyze")
+        page.wait_for_timeout(1200)
+        preview = page.inner_text("#mig-analysis")
+        check("new sessions" in preview and "ses_trunc" in preview,
+              "the analysis preview renders the counts and the truncated row")
+        check("C:/Users/olduser" in preview, "the old profile root is listed")
+        check(len(page.query_selector_all(
+            "#mig-analysis [data-repair-history]")) == 1,
+            "a truncated session offers a history repair")
+        check(page.is_enabled("#mig-import"),
+              "the import button is enabled when the analysis can import")
+        page.screenshot(path=str(out / "ui-migration.png"))
+        page.unroute("**/api/migration/analyze*")
 
         # --- selection ------------------------------------------------------
         page.click('.tab[data-view="sessions"]')

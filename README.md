@@ -54,6 +54,7 @@ Environment overrides:
 | **Directories** | every directory the app knows about, merged from `session_v2`, legacy `session`, `project`, `project_directory` and `worktree`, with orphan detection and on-disk checks |
 | **Backups** | every backup file found (OpenCode data dir, dashboard backups, recovery workspaces) with size and mtime, one-click `quick_check` + `foreign_key_check` on any backup, and a backup creator |
 | **Maintenance** | backup, verify, checkpoint, vacuum, prune projects, prune orphan counters, move sessions, export Markdown, export/restore a session bundle, repair event sequences, delete sessions and projects - each behind an explicit `confirm` and recorded in the audit log |
+| **Migration** | health of a moved database (counter drift, stuck busy flags, foreign profile paths, duplicate seqs, log collisions), one-click repairs, and a merge import from another `opencode.db` with path rewriting and automatic `event_sequence` creation |
 | **Schema** | every table with its columns, indexes and foreign keys, a row browser, and a read-only SQL console (`SELECT` / `WITH` / `PRAGMA` only) |
 | **Storage & Logs** | size and file counts for the OpenCode data dir, logs, storage, snapshots, worktrees, tool output and the dashboard's own folders, plus a log tail viewer |
 
@@ -73,6 +74,7 @@ and the browser Back / Forward buttons work as expected:
 | `/directories` | Directories |
 | `/backups` | Backups |
 | `/maintenance` | Maintenance |
+| `/migration` | Migration |
 | `/schema` | Schema |
 | `/storage` | Storage & Logs |
 
@@ -223,6 +225,79 @@ starts with `ses_` and that have no session left are ever pruned - and only
 when no `event` row still references them (otherwise the cascade would delete
 the event history).
 
+## Moving the database to another PC
+
+Copying `opencode.db` from a machine with a different Windows profile leaves
+every recorded path pointing at a home directory that no longer exists, and a
+session that is merged in from another database can arrive without its
+`event_sequence` counter. The **Migration** tab covers both halves of that
+problem.
+
+### After the move - health and repairs
+
+The tab reads the live database and reports:
+
+* **counter drift** - sessions whose `MAX(session_message.seq)` is ahead of
+  `event_sequence.seq`, or that have no counter row at all. These are the
+  sessions that will fail with a `UNIQUE` violation on the next prompt;
+* **stale busy flags** - `time_busy` / `time_suspended` older than 30 minutes
+  with no `time_idle` after them, i.e. sessions the app shows as running
+  forever;
+* **foreign profile paths** - rows in `session_v2`, `project`,
+  `project_directory` and `worktree`, plus message and part payloads, that
+  still point into another user's home directory;
+* **duplicate `(session_id, seq)` pairs** and the sequence-collision lines in
+  the recent OpenCode logs (`SQLiteError` / `UNIQUE constraint failed:
+  session_message.session_id, session_message.seq`).
+
+Each finding has a repair: align the counters (`repair-sequences`), clear the
+stale busy flags, or rewrite the foreign paths. Every repair writes a backup
+first and appends to `data/audit.log`.
+
+### Import from another `opencode.db`
+
+The source database is attached **read-only**; the live database is the only
+target and the OpenCode service keeps running.
+
+1. **Analyze** previews the merge and writes nothing: new vs. existing
+   sessions, messages, parts, new projects, the path roots that would be
+   rewritten, counter rows that would be created, and sessions that have more
+   history in the source than in the live database;
+2. **Import** merges - it never replaces:
+   * only sessions whose id is missing from the live DB are copied;
+   * projects are matched by the *rewritten* worktree; missing projects,
+     directories and worktrees are created;
+   * messages, parts, instruction state and instruction blobs are copied;
+   * an `event_sequence` counter is created for every imported session as
+     `max(source counter, highest source seq)`;
+   * `time_busy`, `time_suspended`, `time_compacting` and `resume_attempts`
+     are cleared, so an imported session does not inherit a stuck state;
+   * payload text is rewritten too (optional, on by default);
+   * a `pre-import` backup is taken before the first write.
+3. **Repair history** restores a session whose import was truncated: the
+   source messages are copied back, the messages written after the move are
+   kept and appended after the source's highest seq, and the counter is
+   advanced past them. A `pre-history-repair` backup is taken first.
+
+Path rewriting understands `C:/Users/<user>`, `C:\Users\<user>` (including the
+JSON-escaped `C:\\Users\\...` form), `/c/Users/<user>` (MSYS) and
+`C_/Users/<user>` (CMake). It only rewrites the user names it detected in the
+database (or the ones passed to the endpoint), never a well-known account such
+as `Public` or `Default`, never the current user, and it leaves unrelated
+paths - `/home/<user>`, another drive, a longer user name such as
+`damianoshar` - untouched.
+
+### Migration endpoints
+
+| Endpoint | What it does |
+|---|---|
+| `GET /api/migration/health?stale_minutes=30` | counters, busy sessions, path drift, duplicate seqs, log collisions, diagnosis |
+| `GET /api/migration/analyze?source=…&rewrite_payloads=true` | preview an import without writing |
+| `POST /api/migration/import` | merge the missing sessions (`source`, `rewrite_payloads`, `target`, `confirm`) |
+| `POST /api/migration/repair-history` | restore the full history of `ids` from `source` (`confirm`) |
+| `POST /api/migration/rewrite-paths` | rewrite foreign profile roots in the live DB (`users`, `payloads`, `target`, `confirm`) |
+| `POST /api/migration/clear-busy` | clear `time_busy` / `time_suspended` of `ids` (`confirm`) |
+
 ## Layout
 
 ```
@@ -232,12 +307,13 @@ opencode-dashboard/
     db.py            SQLite access (read-only by default, schema introspection)
     queries.py       projects, sessions, directories, stats, raw tables
     maintenance.py   backup, verify, shrink, prune, move, delete, export, repair
+    migration.py     moved-database health, path rewrite, merge import, history repair
     api.py           HTTP routes
     app.py           FastAPI factory + static mount
     static/          index.html, app.js, styles.css
   scripts/
     verify_live.py       read-only health report of the live database
-    ui_check.py          Playwright check of the routing and the selection UI
+    ui_check.py          Playwright check of the routing, selection and migration UI
     restore_sessions.py  puts sessions that went missing back into the live DB
     build_docs.py        renders the GitHub Pages site
   docs/                source of the GitHub Pages site (placeholders, no URLs)
@@ -247,6 +323,7 @@ opencode-dashboard/
     test_api.py      read-only API smoke tests            (marker: live)
     test_conversation.py the message parsing helpers       (marker: scratch)
     test_selection.py bulk selection / delete / cascade   (marker: scratch)
+    test_migration.py moved-database import and repairs   (marker: scratch)
   pytest.ini         test paths, markers, import path
   run.ps1            start the server
   run-tests.ps1      run the test suite
@@ -280,7 +357,7 @@ deployment. A tag push still runs the test workflow.
 ## Tests
 
 ```powershell
-.\run-tests.ps1            # everything (60 tests)
+.\run-tests.ps1            # everything (72 tests)
 .\run-tests.ps1 -Live      # only the tests that read the live database
 .\run-tests.ps1 -Scratch   # only the tests that use a temp database
 .\run-tests.ps1 -Verbose   # full pytest output

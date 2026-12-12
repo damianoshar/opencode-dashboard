@@ -22,6 +22,7 @@ from . import queries
 from .config import Settings
 from .db import Database
 from .maintenance import Maintenance, OperationError
+from .migration import Migration
 from .queries import SessionFilters
 
 router = APIRouter(prefix="/api")
@@ -43,6 +44,10 @@ def _db() -> Database:
 
 def _maintenance() -> Maintenance:
     return Maintenance(_settings(), _db())
+
+
+def _migration() -> Migration:
+    return Migration(_settings(), _db())
 
 
 # ------------------------------------------------------------------- meta
@@ -391,6 +396,87 @@ def maintenance(operation: str, payload: dict = Body(default={})) -> dict:
         else:
             result = mgr.repair_sequences(ids=payload.get("ids") or None, confirm=confirm)
     except OperationError as exc:
+        return JSONResponse(status_code=400, content={"ok": False, "error": str(exc)})
+    return result.to_dict()
+
+
+# --------------------------------------------------------------- migration
+@router.get("/migration/health")
+def migration_health(stale_minutes: int = 30) -> dict:
+    """Move-related problems of the live database: counters, busy flags, paths."""
+    try:
+        return _migration().health(stale_minutes=stale_minutes)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(400, "migration health failed: %s" % exc)
+
+
+@router.get("/migration/analyze")
+def migration_analyze(source: str, rewrite_payloads: bool = True,
+                      target: str | None = None) -> dict:
+    """Preview an import from another opencode.db without writing anything."""
+    try:
+        return _migration().analyze(source, rewrite_payloads=rewrite_payloads,
+                                    target=target)
+    except OperationError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@router.post("/migration/import")
+def migration_import(payload: dict = Body(default={})) -> dict:
+    if _settings().read_only:
+        raise HTTPException(403, "the dashboard is running in read-only mode")
+    try:
+        result = _migration().import_sessions(
+            source=str(payload.get("source", "")),
+            rewrite_payloads=bool(payload.get("rewrite_payloads", True)),
+            target=payload.get("target") or None,
+            confirm=bool(payload.get("confirm")))
+    except OperationError as exc:
+        return JSONResponse(status_code=400, content={"ok": False, "error": str(exc)})
+    return result.to_dict()
+
+
+@router.post("/migration/repair-history")
+def migration_repair_history(payload: dict = Body(default={})) -> dict:
+    if _settings().read_only:
+        raise HTTPException(403, "the dashboard is running in read-only mode")
+    try:
+        result = _migration().repair_history(
+            source=str(payload.get("source", "")),
+            ids=payload.get("ids") or [],
+            rewrite_payloads=bool(payload.get("rewrite_payloads", True)),
+            target=payload.get("target") or None,
+            confirm=bool(payload.get("confirm")))
+    except OperationError as exc:
+        return JSONResponse(status_code=400, content={"ok": False, "error": str(exc)})
+    return result.to_dict()
+
+
+@router.post("/migration/rewrite-paths")
+def migration_rewrite_paths(payload: dict = Body(default={})) -> dict:
+    if _settings().read_only:
+        raise HTTPException(403, "the dashboard is running in read-only mode")
+    try:
+        result = _migration().rewrite_paths(
+            users=payload.get("users") or None,
+            payloads=bool(payload.get("payloads")),
+            target=payload.get("target") or None,
+            confirm=bool(payload.get("confirm")))
+    except OperationError as exc:
+        return JSONResponse(status_code=400, content={"ok": False, "error": str(exc)})
+    return result.to_dict()
+
+
+@router.post("/migration/clear-busy")
+def migration_clear_busy(payload: dict = Body(default={})) -> dict:
+    if _settings().read_only:
+        raise HTTPException(403, "the dashboard is running in read-only mode")
+    try:
+        result = _migration().clear_stale_busy(
+            ids=payload.get("ids") or None,
+            stale_minutes=int(payload.get("stale_minutes", 30)),
+            confirm=bool(payload.get("confirm")))
+    except (OperationError, TypeError, ValueError) as exc:
         return JSONResponse(status_code=400, content={"ok": False, "error": str(exc)})
     return result.to_dict()
 

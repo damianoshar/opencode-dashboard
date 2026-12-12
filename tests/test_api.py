@@ -119,6 +119,33 @@ def test_delete_projects_requires_confirmation(client):
     assert "confirm" in response.json()["error"].lower()
 
 
+def test_migration_health(client):
+    response = client.get("/api/migration/health?stale_minutes=30")
+    assert response.status_code == 200
+    payload = response.json()
+    for key in ("sequence", "busy", "path_drift", "duplicate_sequences", "diagnosis"):
+        assert key in payload
+    assert payload["database"].endswith(".db")
+
+
+def test_migration_analyze_rejects_missing_source(client):
+    response = client.get("/api/migration/analyze?source=no-such-opencode.db")
+    assert response.status_code == 400
+    assert "not found" in response.json()["detail"].lower()
+
+
+def test_migration_mutations_require_confirmation(client):
+    for path, body in (
+        ("import", {"source": "no-such-opencode.db"}),
+        ("rewrite-paths", {}),
+        ("clear-busy", {}),
+        ("repair-history", {"ids": ["ses_missing"], "source": "no-such-opencode.db"}),
+    ):
+        response = client.post("/api/migration/" + path, json=body)
+        assert response.status_code == 400, path
+        assert "confirm" in response.json()["error"].lower(), path
+
+
 def test_delete_sessions_requires_confirmation(client):
     listing = client.get("/api/sessions?limit=1").json()
     if not listing["items"]:
