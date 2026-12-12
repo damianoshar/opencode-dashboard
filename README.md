@@ -251,8 +251,9 @@ The tab reads the live database and reports:
   session_message.session_id, session_message.seq`).
 
 Each finding has a repair: align the counters (`repair-sequences`), clear the
-stale busy flags, or rewrite the foreign paths. Every repair writes a backup
-first and appends to `data/audit.log`.
+stale busy flags, or rewrite the foreign paths. Every repair is written to
+`data/audit.log`; the import, the history repair and the path rewrite take a
+backup before the first change.
 
 ### Import from another `opencode.db`
 
